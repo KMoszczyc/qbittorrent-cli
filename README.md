@@ -31,7 +31,9 @@ source ~/.bashrc
 
 ## Arguments
 
-* `query` — Search string (one or more words, e.g. `dune 2024`).
+* `query` — Search string (one or more words, e.g. `dune 2024`) or a direct `magnet:` / `http(s)://` torrent link.
+* `-a`, `--add [URL]` — Add a `magnet:` or `http(s)://` torrent URL directly (prompts you to paste if `URL` is omitted, avoiding shell quoting issues with `&`).
+* `-d`, `--dest DEST` — Destination key or label (e.g. `1` or `Movies`) to skip the destination prompt.
 * `-s`, `--sort {seeders,name,size}` — Sort search results by `seeders`, `name`, or `size` (default: `seeders`).
 * `-n`, `--limit N` — Maximum rows to display (default: `20` for search, unlimited for `--list`).
 * `-l`, `--list` — List torrents in qBittorrent (completed torrents by default, sorted newest-completed first).
@@ -49,6 +51,13 @@ qbit -s size -n 10 breaking bad s01
 
 # Queue without live progress
 qbit --no-watch ubuntu
+
+# Paste a magnet or torrent URL interactively (safe for unquoted '&' in magnets)
+qbit -a
+
+# Add a magnet or torrent URL directly with optional destination
+qbit "magnet:?xt=urn:btih:..."
+qbit -a "https://example.com/file.torrent" -d Movies --no-watch
 
 # Watch currently downloading torrents
 qbit -w

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from qbit_cli.models import Destination, SearchResult, TorrentInfo
 
@@ -127,3 +128,41 @@ def parse_destinations(raw: dict[str, tuple[str, str]]) -> dict[str, Destination
         key: Destination(key=str(key), label=label, path=path)
         for key, (label, path) in raw.items()
     }
+
+
+def normalize_torrent_link(raw: str) -> str:
+    """Strip surrounding whitespace and matching outer quotes from a torrent link."""
+    link = raw.strip()
+    if len(link) >= 2 and link[0] == link[-1] and link[0] in {'"', "'"}:
+        link = link[1:-1].strip()
+    return link
+
+
+def is_torrent_link(text: str) -> bool:
+    """Return True when text is a valid magnet or http(s) torrent URL."""
+    link = normalize_torrent_link(text)
+    if not link or any(ch.isspace() for ch in link):
+        return False
+    parsed = urlsplit(link)
+    scheme = parsed.scheme.lower()
+    if scheme == "magnet":
+        return bool(parsed.query)
+    if scheme in {"http", "https"}:
+        return bool(parsed.netloc)
+    return False
+
+
+def resolve_destination(
+    destinations: dict[str, Destination], selector: str
+) -> Destination | None:
+    """Look up a destination by key or case-insensitive label."""
+    token = selector.strip()
+    if not token:
+        return None
+    if token in destinations:
+        return destinations[token]
+    lowered = token.lower()
+    for dest in destinations.values():
+        if dest.label.lower() == lowered:
+            return dest
+    return None

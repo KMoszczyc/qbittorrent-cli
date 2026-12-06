@@ -35,6 +35,11 @@ DESTINATIONS = {
         ),
         (["-w"], {"list": False, "watch": True, "query": []}),
         (["ubuntu", "--no-watch"], {"query": ["ubuntu"], "no_watch": True}),
+        (["-a"], {"add": "", "query": [], "dest": None}),
+        (
+            ["--add", "magnet:?xt=urn:btih:1", "-d", "Movies"],
+            {"add": "magnet:?xt=urn:btih:1", "dest": "Movies"},
+        ),
     ],
 )
 def test_build_parser(argv: list[str], expected: dict) -> None:
@@ -188,3 +193,166 @@ def test_main_no_args_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
     code = cli.main("http://127.0.0.1:8085", DESTINATIONS, argv=[])
     assert code == 2
     assert "usage: qbit" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("watch", "expected_watch_calls"),
+    [(True, [{"new_hash"}]), (False, [])],
+)
+def test_queue_and_watch(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    watch: bool,
+    expected_watch_calls: list[set[str]],
+) -> None:
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
+    client = MagicMock()
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = "Ok."
+    client.wait_for_new_torrents.return_value = {"new_hash"}
+
+    dest = Destination("1", "Movies", "/media/plex/Movies")
+    code = cli.queue_and_watch(client, "magnet:?xt=urn:btih:1", dest, watch=watch)
+
+    assert code == 0
+    assert watched == expected_watch_calls
+    assert "Queued -> /media/plex/Movies" in capsys.readouterr().out
+    client.add_torrent.assert_called_once_with(
+        "magnet:?xt=urn:btih:1", "/media/plex/Movies"
+    )
+
+
+def test_run_add_prompts_for_link_and_destination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inputs = iter(['"magnet:?xt=urn:btih:abc"', "2"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
+
+    client = MagicMock()
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = "Ok."
+    client.wait_for_new_torrents.return_value = {"h_new"}
+
+    destinations = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    code = cli.run_add(
+        client=client,
+        raw_link="",
+        destinations=destinations,
+        watch=True,
+    )
+    assert code == 0
+    client.add_torrent.assert_called_once_with(
+        "magnet:?xt=urn:btih:abc", "/media/plex/Series"
+    )
+    assert watched == [{"h_new"}]
+
+
+def test_run_add_empty_paste_cancels(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda _: "   ")
+    client = MagicMock()
+    code = cli.run_add(
+        client=client,
+        raw_link="",
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies")},
+        watch=True,
+    )
+    assert code == 0
+    assert "Cancelled." in capsys.readouterr().out
+    client.add_torrent.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_link", ["not-a-link", "ftp://example.com/a.torrent"])
+def test_run_add_invalid_link_returns_1(
+    capsys: pytest.CaptureFixture[str], bad_link: str
+) -> None:
+    client = MagicMock()
+    code = cli.run_add(
+        client=client,
+        raw_link=bad_link,
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies")},
+        watch=False,
+    )
+    assert code == 1
+    assert "Invalid link" in capsys.readouterr().err
+    client.add_torrent.assert_not_called()
+
+
+def test_run_search_with_preselected_dest_skips_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda _: "1")
+    client = MagicMock()
+    client.search_torrents.return_value = [
+        SearchResult("Ubuntu.iso", 1024, 50, 2, "magnet:?xt=1", "")
+    ]
+    client.add_torrent.return_value = "Ok."
+    dest = Destination("2", "Series", "/media/plex/Series")
+
+    code = cli.run_search(
+        client=client,
+        query="ubuntu",
+        sort_by="seeders",
+        limit=20,
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies"), "2": dest},
+        watch=False,
+        dest=dest,
+    )
+    assert code == 0
+    client.add_torrent.assert_called_once_with("magnet:?xt=1", "/media/plex/Series")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["magnet:?xt=urn:btih:1", "--no-watch", "-d", "1"],
+        ["-a", "magnet:?xt=urn:btih:1", "--no-watch", "-d", "movies"],
+        ["-a", "-d", "1", "magnet:?xt=urn:btih:1", "--no-watch"],
+    ],
+)
+def test_main_dispatches_direct_add(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    mock_client = MagicMock()
+    mock_client.add_torrent.return_value = "Ok."
+    monkeypatch.setattr(cli, "QBitClient", lambda _url: mock_client)
+
+    code = cli.main("http://127.0.0.1:8085", DESTINATIONS, argv=argv)
+    assert code == 0
+    mock_client.add_torrent.assert_called_once_with(
+        "magnet:?xt=urn:btih:1", "/media/plex/Movies"
+    )
+    mock_client.search_torrents.assert_not_called()
+
+
+def test_main_unknown_dest_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main(
+        "http://127.0.0.1:8085",
+        DESTINATIONS,
+        argv=["-a", "magnet:?xt=urn:btih:1", "-d", "music"],
+    )
+    assert code == 2
+    assert "Unknown destination 'music'" in capsys.readouterr().err
+
+
+def test_main_conflicting_add_args_returns_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = cli.main(
+        "http://127.0.0.1:8085",
+        DESTINATIONS,
+        argv=["-a", "magnet:?xt=urn:btih:1", "extra"],
+    )
+    assert code == 2
+    assert "Unexpected positional arguments" in capsys.readouterr().err

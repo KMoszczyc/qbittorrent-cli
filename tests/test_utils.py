@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from qbit_cli.models import SearchResult, TorrentInfo
+from qbit_cli.models import Destination, SearchResult, TorrentInfo
 from qbit_cli.utils import (
     extract_search_id,
     find_new_hashes,
@@ -14,8 +14,11 @@ from qbit_cli.utils import (
     fmt_size,
     fmt_speed,
     fmt_timestamp,
+    is_torrent_link,
+    normalize_torrent_link,
     parse_destinations,
     render_progress_bar,
+    resolve_destination,
     select_live_torrents,
     sort_search_results,
     sort_torrents,
@@ -196,3 +199,57 @@ def test_parse_destinations() -> None:
     parsed = parse_destinations({"1": ("Movies", "/media/plex/Movies")})
     assert parsed["1"].label == "Movies"
     assert parsed["1"].path == "/media/plex/Movies"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  magnet:?xt=urn:btih:abc  ", "magnet:?xt=urn:btih:abc"),
+        ('"magnet:?xt=urn:btih:abc"', "magnet:?xt=urn:btih:abc"),
+        ("  'https://example.com/a.torrent'  ", "https://example.com/a.torrent"),
+        ('  "  https://example.com/a.torrent  " ', "https://example.com/a.torrent"),
+        ('"unmatched', '"unmatched'),
+    ],
+)
+def test_normalize_torrent_link(raw: str, expected: str) -> None:
+    assert normalize_torrent_link(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("magnet:?xt=urn:btih:123456", True),
+        ("MAGNET:?xt=urn:btih:123456&dn=Ubuntu", True),
+        ('"https://example.com/ubuntu.torrent"', True),
+        ("http://localhost:8080/test.torrent", True),
+        ("magnet:", False),
+        ("magnet:?", False),
+        ("https://", False),
+        ("ftp://example.com/file.torrent", False),
+        ("ubuntu 24.04", False),
+        ("magnet:?xt=1 extra", False),
+        ("", False),
+    ],
+)
+def test_is_torrent_link(text: str, expected: bool) -> None:
+    assert is_torrent_link(text) is expected
+
+
+@pytest.mark.parametrize(
+    ("selector", "expected_path"),
+    [
+        ("1", "/media/plex/Movies"),
+        (" 2 ", "/media/plex/Series"),
+        ("movies", "/media/plex/Movies"),
+        ("SERIES", "/media/plex/Series"),
+        ("unknown", None),
+        ("", None),
+    ],
+)
+def test_resolve_destination(selector: str, expected_path: str | None) -> None:
+    destinations = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    resolved = resolve_destination(destinations, selector)
+    assert (resolved.path if resolved else None) == expected_path
