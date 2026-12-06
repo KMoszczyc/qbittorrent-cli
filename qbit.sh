@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import http.cookiejar
 import json
 import sys
 import time
@@ -13,18 +14,39 @@ DESTINATIONS = {
     "2": ("Series", "/media/plex/Series"),
 }
 
+COOKIE_JAR = http.cookiejar.CookieJar()
+OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+
+
+def extract_search_id(raw_json: str):
+    payload = json.loads(raw_json)
+    if isinstance(payload, list) and payload:
+        return payload[0].get("id")
+    if isinstance(payload, dict):
+        return payload.get("id")
+    raise ValueError(f"Unexpected search start response: {raw_json}")
+
 
 def api_get(path: str, params: dict) -> str:
     query = urllib.parse.urlencode(params)
-    req = urllib.request.Request(f"{QBIT_URL}{path}?{query}", method="GET")
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    req = urllib.request.Request(
+        f"{QBIT_URL}{path}?{query}",
+        headers={"Referer": f"{QBIT_URL}/"},
+        method="GET",
+    )
+    with OPENER.open(req, timeout=15) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
 def api_post(path: str, data: dict) -> str:
     body = urllib.parse.urlencode(data).encode("utf-8")
-    req = urllib.request.Request(QBIT_URL + path, data=body, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    req = urllib.request.Request(
+        QBIT_URL + path,
+        data=body,
+        headers={"Referer": f"{QBIT_URL}/"},
+        method="POST",
+    )
+    with OPENER.open(req, timeout=15) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
@@ -47,7 +69,9 @@ def search_torrents(query: str) -> list[dict]:
         "/api/v2/search/start",
         {"pattern": query, "plugins": "all", "category": "all"},
     )
-    search_id = json.loads(start_raw)["id"]
+    search_id = extract_search_id(start_raw)
+    if search_id is None:
+        raise ValueError(f"Missing search id in response: {start_raw}")
 
     try:
         while True:
@@ -116,7 +140,7 @@ def main() -> None:
     print(f"Searching for '{query_str}' (sorted by {args.sort})...")
     try:
         raw_results = search_torrents(query_str)
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error connecting to qBittorrent at {QBIT_URL}: {exc}", file=sys.stderr)
         sys.exit(1)
 
