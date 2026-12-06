@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-QBIT_URL = "http://127.0.0.1:8080"
+QBIT_URL = "http://127.0.0.1:8085"
 DESTINATIONS = {
     "1": ("Movies", "/media/plex/Movies"),
     "2": ("Series", "/media/plex/Series"),
