@@ -1,17 +1,17 @@
 # qbit — qBittorrent CLI
 
-Terminal search and queue script for qBittorrent WebUI (`http://127.0.0.1:8085`), sending selected torrents to configurable destination folders (defaulting to `/media/plex/Movies` and `/media/plex/Series`).
+Terminal search, live progress monitor, and download list script for qBittorrent WebUI (`http://127.0.0.1:8085`), sending selected torrents to configurable destination folders (defaulting to `/media/plex/Movies` and `/media/plex/Series`).
 
 ## Configuration
 
-Edit `DESTINATION_PATHS` directly inside `qbit.sh` (near the top of the script) to change destination folders or add more entries—there is no external config file:
+Edit `QBIT_URL` and `DESTINATIONS` directly inside `qbit.sh` (near the top of the script) to change the WebUI address, destination folders, or add more entries—there is no external config file:
 
 ```python
-# Customize destination folders here (label, path)
-DESTINATION_PATHS = [
-    ("Movies", "/media/plex/Movies"),
-    ("Series", "/media/plex/Series"),
-]
+QBIT_URL = "http://127.0.0.1:8085"
+DESTINATIONS = {
+    "1": ("Movies", "/media/plex/Movies"),
+    "2": ("Series", "/media/plex/Series"),
+}
 ```
 
 ## Setup
@@ -31,16 +31,30 @@ source ~/.bashrc
 
 ## Arguments
 
-* `query` — Search string (one or more words, required, e.g. `dune 2024`).
-* `-s`, `--sort {seeders,name,size}` — Sort results by `seeders`, `name`, or `size` (default: `seeders`).
-* `-n`, `--limit N` — Maximum number of rows to display (default: `20`).
+* `query` — Search string (one or more words, e.g. `dune 2024`).
+* `-s`, `--sort {seeders,name,size}` — Sort search results by `seeders`, `name`, or `size` (default: `seeders`).
+* `-n`, `--limit N` — Maximum rows to display (default: `20` for search, unlimited for `--list`).
+* `-l`, `--list` — List torrents in qBittorrent (completed torrents by default, sorted newest-completed first).
+* `--filter {completed,downloading,all}` — Filter used with `--list` (default: `completed`).
+* `-w`, `--watch` — Watch active downloads live in the terminal without starting a search.
+* `--no-watch` — Queue a torrent from search without opening the live progress view.
 * `-h`, `--help` — Show help message and exit.
 
 ## Usage
 
 ```bash
+# Search, queue a torrent, and watch live progress automatically
 qbit dune part two 2160p
 qbit -s size -n 10 breaking bad s01
-qbit --sort name --limit 5 ubuntu
-qbit --help
+
+# Queue without live progress
+qbit --no-watch ubuntu
+
+# Watch currently downloading torrents
+qbit -w
+
+# List all downloaded (completed) torrents
+qbit -l
+qbit -l --filter all
+qbit -l --filter downloading -n 10
 ```

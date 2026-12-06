@@ -1,0 +1,147 @@
+"""Tests for qbit_cli.client."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+from io import BytesIO
+from unittest.mock import MagicMock
+
+import pytest
+
+from qbit_cli.client import QBitClient
+
+
+class _FakeResponse:
+    def __init__(self, body: str) -> None:
+        self._buf = BytesIO(body.encode("utf-8"))
+
+    def read(self) -> bytes:
+        return self._buf.read()
+
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def _make_client(responses: list[str | Exception]) -> tuple[QBitClient, list]:
+    recorded: list = []
+    queue = list(responses)
+
+    def _open(req, timeout=15.0):  # noqa: ANN001, ANN202
+        recorded.append((req.get_method(), req.full_url, req.data, timeout))
+        nxt = queue.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return _FakeResponse(nxt)
+
+    opener = MagicMock()
+    opener.open.side_effect = _open
+    return QBitClient("http://127.0.0.1:8085/", opener=opener), recorded
+
+
+def test_api_get_and_post() -> None:
+    client, recorded = _make_client(["ok-get", "ok-post"])
+    assert client.api_get("/api/v2/torrents/info", {"filter": "completed"}) == "ok-get"
+    assert client.api_post("/api/v2/torrents/add", {"urls": "magnet:1"}) == "ok-post"
+
+    assert recorded[0][0] == "GET"
+    assert (
+        recorded[0][1] == "http://127.0.0.1:8085/api/v2/torrents/info?filter=completed"
+    )
+    assert recorded[1][0] == "POST"
+    assert recorded[1][1] == "http://127.0.0.1:8085/api/v2/torrents/add"
+    assert recorded[1][2] == b"urls=magnet%3A1"
+
+
+def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    responses = [
+        json.dumps({"id": 7}),
+        json.dumps([{"status": "Running"}]),
+        json.dumps([{"status": "Stopped"}]),
+        json.dumps(
+            {
+                "results": [
+                    {
+                        "fileName": "Ubuntu.iso",
+                        "fileSize": 1000,
+                        "nbSeeders": 50,
+                        "nbLeechers": 2,
+                        "fileUrl": "magnet:?xt=1",
+                    }
+                ]
+            }
+        ),
+        "",
+        urllib.error.URLError("cleanup ignored"),
+    ]
+    client, recorded = _make_client(responses)
+    results = client.search_torrents("ubuntu", poll_interval=0.01)
+
+    assert len(results) == 1
+    assert results[0].file_name == "Ubuntu.iso"
+    urls = [item[1] for item in recorded]
+    assert urls[-2].endswith("/api/v2/search/stop")
+    assert urls[-1].endswith("/api/v2/search/delete")
+
+
+def test_add_torrent_and_get_torrents() -> None:
+    torrents_payload = json.dumps(
+        [
+            {
+                "hash": "abc",
+                "name": "Dune",
+                "size": 500,
+                "progress": 1.0,
+                "state": "uploading",
+            }
+        ]
+    )
+    client, _ = _make_client(["Ok.", torrents_payload])
+
+    assert client.add_torrent("magnet:?xt=1", "/media/plex/Movies") == "Ok."
+    torrents = client.get_torrents("completed")
+    assert len(torrents) == 1
+    assert torrents[0].hash == "abc"
+
+
+def test_get_torrents_rejects_non_list() -> None:
+    client, _ = _make_client(['{"unexpected": true}'])
+    with pytest.raises(ValueError):
+        client.get_torrents("all")
+
+
+@pytest.mark.parametrize(
+    ("polls", "expected"),
+    [
+        (
+            [
+                json.dumps([{"hash": "old"}]),
+                json.dumps([{"hash": "old"}, {"hash": "new1"}]),
+            ],
+            {"new1"},
+        ),
+        (
+            [
+                json.dumps([{"hash": "old"}]),
+                json.dumps([{"hash": "old"}]),
+            ],
+            set(),
+        ),
+    ],
+)
+def test_wait_for_new_torrents(
+    monkeypatch: pytest.MonkeyPatch, polls: list[str], expected: set[str]
+) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 0.1, 10.0])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+
+    client, _ = _make_client(polls)
+    assert (
+        client.wait_for_new_torrents({"old"}, timeout=5.0, poll_interval=0.01)
+        == expected
+    )
