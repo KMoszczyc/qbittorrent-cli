@@ -14,6 +14,13 @@ DESTINATIONS = {
 }
 
 
+def api_get(path: str, params: dict) -> str:
+    query = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"{QBIT_URL}{path}?{query}", method="GET")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
 def api_post(path: str, data: dict) -> str:
     body = urllib.parse.urlencode(data).encode("utf-8")
     req = urllib.request.Request(QBIT_URL + path, data=body, method="POST")
@@ -45,18 +52,19 @@ def search_torrents(query: str) -> list[dict]:
     try:
         while True:
             time.sleep(0.5)
-            status_list = json.loads(api_post("/api/v2/search/status", {"id": search_id}))
+            status_list = json.loads(api_get("/api/v2/search/status", {"id": search_id}))
             if not status_list or status_list[0].get("status") != "Running":
                 break
         results_data = json.loads(
-            api_post("/api/v2/search/results", {"id": search_id, "limit": 200, "offset": 0})
+            api_get("/api/v2/search/results", {"id": search_id, "limit": 200, "offset": 0})
         )
         return results_data.get("results", [])
     finally:
-        try:
-            api_post("/api/v2/search/delete", {"id": search_id})
-        except urllib.error.URLError:
-            pass
+        for cleanup_path in ("/api/v2/search/stop", "/api/v2/search/delete"):
+            try:
+                api_post(cleanup_path, {"id": search_id})
+            except urllib.error.URLError:
+                pass
 
 
 def sort_results(results: list[dict], sort_by: str) -> list[dict]:
@@ -84,10 +92,10 @@ def print_table(results: list[dict], limit: int) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        prog="qbit.sh",
+        prog="qbit",
         description="Search torrents via qBittorrent WebUI and send to Movies or Series.",
     )
-    parser.add_argument("query", nargs="+", help="Search string (e.g. qbit.sh dune 2024)")
+    parser.add_argument("query", nargs="+", help="Search string (e.g. qbit dune 2024)")
     parser.add_argument(
         "-s",
         "--sort",
