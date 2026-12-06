@@ -161,5 +161,3 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 EOF
-
-chmod +x qbit.sh
