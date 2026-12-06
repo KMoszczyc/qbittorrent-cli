@@ -1,6 +1,18 @@
 # qbit — qBittorrent CLI
 
-Terminal search and queue script for qBittorrent WebUI (`http://127.0.0.1:8085`), sending selected torrents to `/media/plex/Movies` or `/media/plex/Series`.
+Terminal search and queue script for qBittorrent WebUI (`http://127.0.0.1:8085`), sending selected torrents to configurable destination folders (defaulting to `/media/plex/Movies` and `/media/plex/Series`).
+
+## Configuration
+
+Edit `DESTINATION_PATHS` directly inside `qbit.sh` (near the top of the script) to change destination folders or add more entries—there is no external config file:
+
+```python
+# Customize destination folders here (label, path)
+DESTINATION_PATHS = [
+    ("Movies", "/media/plex/Movies"),
+    ("Series", "/media/plex/Series"),
+]
+```
 
 ## Setup
 
@@ -29,6 +41,6 @@ source ~/.bashrc
 ```bash
 qbit dune part two 2160p
 qbit -s size -n 10 breaking bad s01
-qbit --sort name --limit 5 dune
+qbit --sort name --limit 5 ubuntu
 qbit --help
 ```
