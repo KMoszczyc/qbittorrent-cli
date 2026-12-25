@@ -16,6 +16,8 @@ from qbit_cli.display import (
 )
 from qbit_cli.models import SearchResult, TorrentInfo
 
+GIB = 1024**3
+
 
 def _torrent(
     hash_: str,
@@ -39,16 +41,51 @@ def _torrent(
     )
 
 
-def test_print_search_table(capsys: pytest.CaptureFixture[str]) -> None:
+def test_print_search_table_wide(capsys: pytest.CaptureFixture[str]) -> None:
     results = [
-        SearchResult("First.mkv", 1024, 12, 3, "u1", ""),
-        SearchResult("Second.mkv", 2048, 4, 1, "u2", ""),
+        SearchResult(
+            "Dune.2024.2160p.DV.HDR.x265.EAC3",
+            int(15 * GIB),
+            12,
+            3,
+            "magnet:?xt=1",
+            "",
+            pub_date=1735689600,
+        ),
+        SearchResult(
+            "Second.mkv",
+            2048,
+            4,
+            1,
+            "magnet:?xt=2",
+            "",
+        ),
     ]
-    shown = print_search_table(results, limit=1)
-    assert [r.file_name for r in shown] == ["First.mkv"]
+    shown = print_search_table(results, limit=1, term_width=130)
+    assert [r.file_name for r in shown] == ["Dune.2024.2160p.DV.HDR.x265.EAC3"]
     out = capsys.readouterr().out
-    assert "First.mkv" in out
+    assert "Rec" in out
+    assert "Tags" in out
+    assert "Year" in out
+    assert "★1" in out
+    assert "4K DV+HDR 10b* x265 EAC3" in out
     assert "Second.mkv" not in out
+
+
+def test_print_search_table_narrow_termux(capsys: pytest.CaptureFixture[str]) -> None:
+    long_name = (
+        "Very.Long.Release.Title.2024.2160p.UHD.BluRay.DV.HDR10.x265.DDP5.1-GROUP.mkv"
+    )
+    results = [
+        SearchResult(long_name, int(14 * GIB), 42, 7, "magnet:?xt=1", "", pub_date=-1),
+    ]
+    shown = print_search_table(results, limit=5, term_width=70)
+    assert len(shown) == 1
+    out = capsys.readouterr().out
+    assert "compact view" in out
+    assert long_name in out
+    assert "42▲ 7▼" in out
+    assert "4K DV+HDR 10b* x265 EAC3" in out
 
 
 def test_print_torrents_table(capsys: pytest.CaptureFixture[str]) -> None:

@@ -8,8 +8,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from qbit_cli import cli
-from qbit_cli.models import Destination, SearchResult, TorrentInfo
+from qbit_cli.models import Destination, ProbeResult, SearchResult, TorrentInfo
 
+GIB = 1024**3
 DESTINATIONS = {
     "1": ("Movies", "/media/plex/Movies"),
     "2": ("Series", "/media/plex/Series"),
@@ -26,7 +27,14 @@ DESTINATIONS = {
                 "list": False,
                 "watch": False,
                 "no_watch": False,
+                "auto": False,
+                "remux": False,
+                "sort": "seeders",
             },
+        ),
+        (
+            ["-A", "-R", "-s", "best", "dune"],
+            {"auto": True, "remux": True, "sort": "best", "query": ["dune"]},
         ),
         (["-l"], {"query": [], "list": True, "filter": "completed", "limit": None}),
         (
@@ -116,7 +124,7 @@ def test_run_search_queues_and_watches(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     ]
     client.add_torrent.return_value = "Ok."
-    client.wait_for_new_torrents.return_value = {"new_hash"}
+    client.verify_added_torrent.return_value = ProbeResult(ok=True, hashes={"new_hash"})
 
     code = cli.run_search(
         client=client,
@@ -130,14 +138,22 @@ def test_run_search_queues_and_watches(monkeypatch: pytest.MonkeyPatch) -> None:
     assert watched == [{"new_hash"}]
 
 
-def test_run_search_no_watch_does_not_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_search_no_watch_verifies_and_skips_live_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     inputs = iter(["1", "1"])
     monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
     client = MagicMock()
     client.search_torrents.return_value = [
         SearchResult("Ubuntu.iso", 1024, 50, 2, "magnet:?xt=1", "")
     ]
+    client.get_torrents.return_value = []
     client.add_torrent.return_value = "Ok."
+    client.verify_added_torrent.return_value = ProbeResult(ok=True, hashes={"h1"})
 
     code = cli.run_search(
         client=client,
@@ -148,14 +164,48 @@ def test_run_search_no_watch_does_not_poll(monkeypatch: pytest.MonkeyPatch) -> N
         watch=False,
     )
     assert code == 0
-    client.wait_for_new_torrents.assert_not_called()
+    assert watched == []
+    client.verify_added_torrent.assert_called_once()
 
 
-def test_run_search_failed_add_skips_watch(
+def test_run_search_retries_after_dead_manual_pick(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inputs = iter(["1", "1", "2"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    client = MagicMock()
+    client.search_torrents.return_value = [
+        SearchResult("Dead.mkv", int(14 * GIB), 50, 2, "magnet:?xt=1", ""),
+        SearchResult("Good.mkv", int(14 * GIB), 30, 2, "magnet:?xt=2", ""),
+    ]
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = "Ok."
+    client.verify_added_torrent.side_effect = [
+        ProbeResult(ok=False, hashes=set(), reason="No metadata or active seeds found"),
+        ProbeResult(ok=True, hashes={"good_hash"}),
+    ]
+
+    code = cli.run_search(
+        client=client,
+        query="movie",
+        sort_by="seeders",
+        limit=20,
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies")},
+        watch=False,
+    )
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "No metadata or active seeds found" in err
+    assert client.add_torrent.call_count == 2
+
+
+def test_run_search_failed_add_non_tty_returns_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     inputs = iter(["1", "1"])
     monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     client = MagicMock()
     client.search_torrents.return_value = [
         SearchResult("Ubuntu.iso", 1024, 50, 2, "magnet:?xt=1", "")
@@ -173,7 +223,90 @@ def test_run_search_failed_add_skips_watch(
     )
     assert code == 1
     assert "qBittorrent response: Fails." in capsys.readouterr().err
-    client.wait_for_new_torrents.assert_not_called()
+    client.verify_added_torrent.assert_not_called()
+
+
+def test_run_search_auto_picks_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
+    client = MagicMock()
+    client.search_torrents.return_value = [
+        SearchResult(
+            "Severance.S02E01.2160p.DV.HDR.x265.EAC3",
+            int(3 * GIB),
+            40,
+            2,
+            "https://example.com/ep1",
+            "",
+            engine_name="1337x",
+        ),
+        SearchResult(
+            "Severance.S02E01.1080p.BluRay.10bit.x265.EAC3",
+            int(2.5 * GIB),
+            35,
+            2,
+            "magnet:?xt=urn:btih:" + "b" * 40,
+            "",
+        ),
+    ]
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = "Ok."
+    client.verify_added_torrent.side_effect = [
+        ProbeResult(ok=False, hashes=set(), reason="No metadata or active seeds found"),
+        ProbeResult(ok=True, hashes={"live_hash"}),
+    ]
+
+    destinations = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    code = cli.run_search(
+        client=client,
+        query="severance s02e01",
+        sort_by="seeders",
+        limit=20,
+        destinations=destinations,
+        watch=True,
+        auto=True,
+    )
+    assert code == 0
+    assert watched == [{"live_hash"}]
+    first_call = client.add_torrent.call_args_list[0]
+    assert first_call.args == ("https://example.com/ep1", "/media/plex/Series")
+    assert first_call.kwargs == {"downloader": "1337x"}
+    err = capsys.readouterr().err
+    assert "Skipped: No metadata or active seeds found" in err
+
+
+def test_run_search_auto_all_fail_non_tty_returns_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    client = MagicMock()
+    client.search_torrents.return_value = [
+        SearchResult("M.2025.2160p.x265", int(15 * GIB), 10, 1, "magnet:?xt=1", "")
+    ]
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = "Ok."
+    client.verify_added_torrent.return_value = ProbeResult(
+        ok=False, hashes=set(), reason="No metadata or active seeds found"
+    )
+
+    code = cli.run_search(
+        client=client,
+        query="m 2025",
+        sort_by="seeders",
+        limit=20,
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies")},
+        watch=False,
+        auto=True,
+    )
+    assert code == 1
+    assert "Auto-selection could not verify" in capsys.readouterr().err
 
 
 def test_main_dispatches_and_handles_connection_error(
@@ -297,7 +430,9 @@ def test_run_search_with_preselected_dest_skips_prompt(
     client.search_torrents.return_value = [
         SearchResult("Ubuntu.iso", 1024, 50, 2, "magnet:?xt=1", "")
     ]
+    client.get_torrents.return_value = []
     client.add_torrent.return_value = "Ok."
+    client.verify_added_torrent.return_value = ProbeResult(ok=True, hashes={"h1"})
     dest = Destination("2", "Series", "/media/plex/Series")
 
     code = cli.run_search(

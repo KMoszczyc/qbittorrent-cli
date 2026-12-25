@@ -9,28 +9,78 @@ from typing import TextIO
 
 from qbit_cli.client import QBitClient
 from qbit_cli.models import SearchResult, TorrentInfo
+from qbit_cli.scoring import parse_release_traits, rank_recommendations
 from qbit_cli.utils import (
     fmt_eta,
     fmt_size,
     fmt_speed,
     fmt_timestamp,
+    fmt_upload_year,
     render_progress_bar,
     select_live_torrents,
     truncate,
 )
 
+NARROW_TERM_THRESHOLD = 100
 
-def print_search_table(results: list[SearchResult], limit: int) -> list[SearchResult]:
-    """Print a formatted table of search results and return the displayed slice."""
+
+def print_search_table(
+    results: list[SearchResult],
+    limit: int,
+    *,
+    query: str = "",
+    remux: bool = False,
+    rec_ranks: dict[SearchResult, int] | None = None,
+    term_width: int | None = None,
+) -> list[SearchResult]:
+    """Print search results responsively (wide table or 2-line Termux view)."""
     shown = results[:limit]
-    name_w = 64
-    print(f"\n{'#':>3}  {'Name':<{name_w}}  {'Size':>9}  {'Seeds':>6}  {'Leeches':>7}")
-    print("-" * (3 + 2 + name_w + 2 + 9 + 2 + 6 + 2 + 7))
+    ranks = (
+        rec_ranks
+        if rec_ranks is not None
+        else rank_recommendations(results, query=query, remux=remux)[0]
+    )
+    width = (
+        shutil.get_terminal_size((120, 24)).columns
+        if term_width is None
+        else term_width
+    )
+
+    if width < NARROW_TERM_THRESHOLD:
+        sep_w = min(max(width, 40), NARROW_TERM_THRESHOLD - 1)
+        print(f"\nResults (compact view, {len(shown)} shown):")
+        print("-" * sep_w)
+        for idx, item in enumerate(shown, 1):
+            rank = ranks.get(item)
+            rec_part = f" ★{rank}" if rank else ""
+            traits = parse_release_traits(item.file_name, query=query)
+            size = fmt_size(item.file_size)
+            year = fmt_upload_year(item.pub_date)
+            tags = traits.format_tags()
+            print(f"{idx:>2}.{rec_part} {item.file_name}")
+            print(f"    {size} | {item.seeders}▲ {item.leechers}▼ | {year} | {tags}")
+        print()
+        return shown
+
+    tags_w = 26
+    name_w = max(32, min(72, width - 63))
+    print(
+        f"\n{'#':>3}  {'Rec':>3}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
+        f"{'Size':>9}  {'Seeds':>6}  {'Year':>4}"
+    )
+    print("-" * (3 + 2 + 3 + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 4))
     for idx, item in enumerate(shown, 1):
+        rank = ranks.get(item)
+        rec = f"★{rank}" if rank else ""
         name = truncate(item.file_name, name_w)
+        tags = truncate(
+            parse_release_traits(item.file_name, query=query).format_tags(), tags_w
+        )
         size = fmt_size(item.file_size)
+        year = fmt_upload_year(item.pub_date)
         print(
-            f"{idx:>3}  {name:<{name_w}}  {size:>9}  {item.seeders:>6}  {item.leechers:>7}"
+            f"{idx:>3}  {rec:>3}  {name:<{name_w}}  {tags:<{tags_w}}  "
+            f"{size:>9}  {item.seeders:>6}  {year:>4}"
         )
     print()
     return shown

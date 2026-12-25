@@ -30,6 +30,9 @@ COMPLETED_STATES = frozenset(
     }
 )
 
+FAILED_STATES = frozenset({"error", "missingFiles"})
+METADATA_WAIT_STATES = frozenset({"metaDL", "forcedMetaDL"})
+
 
 @dataclass(frozen=True)
 class Destination:
@@ -50,10 +53,16 @@ class SearchResult:
     leechers: int
     file_url: str
     descr_link: str
+    pub_date: int = -1
+    engine_name: str = ""
 
     @classmethod
     def from_api(cls, raw: dict) -> SearchResult:
         """Build a SearchResult from a raw API dictionary."""
+        raw_pub = raw.get("pubDate")
+        if raw_pub is None:
+            raw_pub = raw.get("pub_date")
+        pub_date = int(raw_pub) if raw_pub not in (None, "") else -1
         return cls(
             file_name=str(raw.get("fileName") or "Unknown"),
             file_size=int(raw.get("fileSize") or 0),
@@ -61,12 +70,20 @@ class SearchResult:
             leechers=int(raw.get("nbLeechers") or 0),
             file_url=str(raw.get("fileUrl") or ""),
             descr_link=str(raw.get("descrLink") or ""),
+            pub_date=pub_date,
+            engine_name=str(raw.get("engineName") or ""),
         )
 
     @property
     def download_url(self) -> str:
         """Return the preferred download URL or fallback description link."""
         return self.file_url or self.descr_link
+
+    @property
+    def use_plugin_downloader(self) -> bool:
+        """Return True when qBittorrent should resolve this URL via its search plugin."""
+        url = self.download_url
+        return bool(self.engine_name and url and not url.lower().startswith("magnet:"))
 
 
 @dataclass(frozen=True)
@@ -84,6 +101,13 @@ class TorrentInfo:
     ratio: float
     completion_on: int
     save_path: str
+    num_seeds: int = 0
+    num_complete: int = 0
+    num_leechs: int = 0
+    availability: float = -1.0
+    has_metadata: bool = False
+    magnet_uri: str = ""
+    infohash_v1: str = ""
 
     @classmethod
     def from_api(cls, raw: dict) -> TorrentInfo:
@@ -96,6 +120,15 @@ class TorrentInfo:
         downloaded = (
             int(raw_completed) if raw_completed is not None else round(size * progress)
         )
+        state = str(raw.get("state") or "unknown")
+        raw_avail = raw.get("availability")
+        availability = float(raw_avail) if raw_avail is not None else -1.0
+        raw_meta = raw.get("has_metadata")
+        has_metadata = (
+            bool(raw_meta)
+            if raw_meta is not None
+            else (size > 0 and state not in METADATA_WAIT_STATES)
+        )
         return cls(
             hash=str(raw.get("hash") or ""),
             name=str(raw.get("name") or "Unknown"),
@@ -104,10 +137,17 @@ class TorrentInfo:
             progress=progress,
             dlspeed=int(raw.get("dlspeed") or 0),
             eta=int(raw.get("eta") if raw.get("eta") is not None else -1),
-            state=str(raw.get("state") or "unknown"),
+            state=state,
             ratio=float(raw.get("ratio") or 0.0),
             completion_on=int(raw.get("completion_on") or 0),
             save_path=str(raw.get("save_path") or ""),
+            num_seeds=int(raw.get("num_seeds") or 0),
+            num_complete=int(raw.get("num_complete") or 0),
+            num_leechs=int(raw.get("num_leechs") or 0),
+            availability=availability,
+            has_metadata=has_metadata,
+            magnet_uri=str(raw.get("magnet_uri") or ""),
+            infohash_v1=str(raw.get("infohash_v1") or ""),
         )
 
     @property
@@ -119,3 +159,81 @@ class TorrentInfo:
     def is_downloading(self) -> bool:
         """Return True when the torrent is actively downloading or queued."""
         return not self.is_completed and self.state in DOWNLOADING_STATES
+
+    @property
+    def is_failed_state(self) -> bool:
+        """Return True when the torrent is in an unrecoverable error state."""
+        return self.state in FAILED_STATES
+
+    @property
+    def metadata_ready(self) -> bool:
+        """Return True when torrent metadata has been resolved."""
+        return self.has_metadata or (
+            self.size > 0 and self.state not in METADATA_WAIT_STATES
+        )
+
+    @property
+    def has_live_swarm(self) -> bool:
+        """Return True when the torrent has metadata and at least one live seed/copy."""
+        if self.is_failed_state:
+            return False
+        if self.is_completed:
+            return True
+        if not self.metadata_ready:
+            return False
+        return (
+            self.num_seeds > 0
+            or self.num_complete > 0
+            or self.availability >= 1.0
+            or self.dlspeed > 0
+            or self.downloaded > 0
+        )
+
+
+@dataclass(frozen=True)
+class ReleaseTraits:
+    """Parsed technical attributes extracted from a release title."""
+
+    resolution: str = ""
+    hdr: str = ""
+    bit_depth: str = "-"
+    video_codec: str = ""
+    audio_codec: str = ""
+    has_dts: bool = False
+    dts_only: bool = False
+    source: str = ""
+    media_kind: str = "movie"
+    is_junk: bool = False
+
+    def format_tags(self) -> str:
+        """Render a compact summary badge for display in search tables."""
+        tokens: list[str] = []
+        if self.is_junk:
+            tokens.append("JUNK")
+        if self.resolution == "2160p":
+            tokens.append("4K")
+        elif self.resolution:
+            tokens.append(self.resolution)
+        if self.source == "REMUX":
+            tokens.append("REMUX")
+        if self.hdr:
+            tokens.append(self.hdr)
+        if self.bit_depth != "-":
+            tokens.append(self.bit_depth)
+        if self.video_codec:
+            tokens.append(self.video_codec)
+        if self.dts_only:
+            tokens.append("DTS!")
+        elif self.audio_codec:
+            tokens.append(self.audio_codec)
+        return " ".join(tokens) if tokens else "-"
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    """Outcome of post-queue torrent metadata and swarm verification."""
+
+    ok: bool
+    hashes: set[str]
+    already_existed: bool = False
+    reason: str = ""

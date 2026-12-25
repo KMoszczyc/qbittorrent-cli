@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from qbit_cli.models import Destination, SearchResult, TorrentInfo
+from qbit_cli.scoring import detect_media_kind, score_search_result
 
 ETA_INFINITY_THRESHOLD = 8640000
+_BTIH_RE = re.compile(r"^urn:btih:([A-Za-z0-9]+)$", re.IGNORECASE)
+_HEX_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 def extract_search_id(raw_json: str) -> int | str:
@@ -62,6 +68,13 @@ def fmt_timestamp(epoch: int) -> str:
     return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M")
 
 
+def fmt_upload_year(pub_date: int) -> str:
+    """Format a tracker pubDate Unix timestamp as YYYY, or '-' if unavailable."""
+    if pub_date <= 0:
+        return "-"
+    return datetime.fromtimestamp(pub_date).strftime("%Y")
+
+
 def truncate(text: str, width: int) -> str:
     """Truncate text to at most width characters with a trailing ellipsis."""
     if width <= 0:
@@ -89,13 +102,22 @@ def render_progress_bar(progress: float, width: int = 24) -> str:
 
 
 def sort_search_results(
-    results: list[SearchResult], sort_by: str
+    results: list[SearchResult],
+    sort_by: str,
+    query: str = "",
+    remux: bool = False,
 ) -> list[SearchResult]:
-    """Sort search results by seeders, name, or size."""
+    """Sort search results by seeders, name, size, or quality score ('best')."""
     if sort_by == "name":
         return sorted(results, key=lambda r: r.file_name.lower())
     if sort_by == "size":
         return sorted(results, key=lambda r: r.file_size, reverse=True)
+    if sort_by == "best":
+        return sorted(
+            results,
+            key=lambda r: (score_search_result(r, query=query, remux=remux), r.seeders),
+            reverse=True,
+        )
     return sorted(results, key=lambda r: r.seeders, reverse=True)
 
 
@@ -152,6 +174,27 @@ def is_torrent_link(text: str) -> bool:
     return False
 
 
+def extract_btih(link: str) -> str | None:
+    """Extract a lowercase 40-char hex infohash v1 from a magnet link, if present."""
+    normalized = normalize_torrent_link(link)
+    parsed = urlsplit(normalized)
+    if parsed.scheme.lower() != "magnet":
+        return None
+    for xt in parse_qs(parsed.query).get("xt", []):
+        match = _BTIH_RE.match(xt.strip())
+        if not match:
+            continue
+        raw_hash = match.group(1)
+        if _HEX_RE.match(raw_hash):
+            return raw_hash.lower()
+        if len(raw_hash) == 32:
+            try:
+                return base64.b32decode(raw_hash.upper()).hex().lower()
+            except binascii.Error:
+                return None
+    return None
+
+
 def resolve_destination(
     destinations: dict[str, Destination], selector: str
 ) -> Destination | None:
@@ -166,3 +209,22 @@ def resolve_destination(
         if dest.label.lower() == lowered:
             return dest
     return None
+
+
+def infer_auto_destination(
+    destinations: dict[str, Destination], query: str, title: str = ""
+) -> Destination | None:
+    """Select Series for TV patterns or Movies otherwise, falling back to first entry."""
+    if not destinations:
+        return None
+    media_kind = detect_media_kind(title, query=query)
+    preferred_labels = (
+        ("series", "tv", "shows")
+        if media_kind in {"episode", "season"}
+        else ("movies", "movie")
+    )
+    for label in preferred_labels:
+        match = resolve_destination(destinations, label)
+        if match is not None:
+            return match
+    return next(iter(destinations.values()))

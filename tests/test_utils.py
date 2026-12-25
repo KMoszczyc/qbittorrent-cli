@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime
 
 import pytest
 
 from qbit_cli.models import Destination, SearchResult, TorrentInfo
 from qbit_cli.utils import (
+    extract_btih,
     extract_search_id,
     find_new_hashes,
     fmt_eta,
     fmt_size,
     fmt_speed,
     fmt_timestamp,
+    fmt_upload_year,
+    infer_auto_destination,
     is_torrent_link,
     normalize_torrent_link,
     parse_destinations,
@@ -24,6 +28,8 @@ from qbit_cli.utils import (
     sort_torrents,
     truncate,
 )
+
+GIB = 1024**3
 
 
 def _torrent(
@@ -126,6 +132,18 @@ def test_fmt_timestamp(epoch: int, expected_dash: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    ("pub_date", "expected"),
+    [
+        (-1, "-"),
+        (0, "-"),
+        (1735689600, datetime.fromtimestamp(1735689600).strftime("%Y")),
+    ],
+)
+def test_fmt_upload_year(pub_date: int, expected: str) -> None:
+    assert fmt_upload_year(pub_date) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "width", "expected"),
     [
         ("hello", 10, "hello"),
@@ -170,6 +188,19 @@ def test_sort_search_results(sort_by: str, expected_names: list[str]) -> None:
     ]
     sorted_items = sort_search_results(items, sort_by)
     assert [r.file_name for r in sorted_items] == expected_names
+
+
+def test_sort_search_results_best() -> None:
+    high_seeds_cam = SearchResult(
+        "Movie.2025.HDCAM", int(2 * GIB), 500, 10, "magnet:?xt=1", ""
+    )
+    quality_4k = SearchResult(
+        "Movie.2025.2160p.DV.HDR.x265.EAC3", int(15 * GIB), 25, 2, "magnet:?xt=2", ""
+    )
+    sorted_items = sort_search_results(
+        [high_seeds_cam, quality_4k], "best", query="movie 2025"
+    )
+    assert sorted_items[0] == quality_4k
 
 
 def test_sort_torrents_newest_completed_first() -> None:
@@ -236,6 +267,26 @@ def test_is_torrent_link(text: str, expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    ("link", "expected"),
+    [
+        (
+            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789abcdef01234567&dn=Test",
+            "0123456789abcdef0123456789abcdef01234567",
+        ),
+        (
+            "magnet:?xt=urn:btih:"
+            + base64.b32encode(bytes.fromhex("a" * 40)).decode("ascii"),
+            "a" * 40,
+        ),
+        ("magnet:?xt=urn:btih:short", None),
+        ("https://example.com/file.torrent", None),
+    ],
+)
+def test_extract_btih(link: str, expected: str | None) -> None:
+    assert extract_btih(link) == expected
+
+
+@pytest.mark.parametrize(
     ("selector", "expected_path"),
     [
         ("1", "/media/plex/Movies"),
@@ -253,3 +304,25 @@ def test_resolve_destination(selector: str, expected_path: str | None) -> None:
     }
     resolved = resolve_destination(destinations, selector)
     assert (resolved.path if resolved else None) == expected_path
+
+
+@pytest.mark.parametrize(
+    ("query", "title", "expected_path"),
+    [
+        ("dune 2024", "Dune.2024.2160p.mkv", "/media/plex/Movies"),
+        ("severance", "Severance.S02E01.2160p.mkv", "/media/plex/Series"),
+        ("andor s01", "Andor.Season.1.1080p", "/media/plex/Series"),
+    ],
+)
+def test_infer_auto_destination(query: str, title: str, expected_path: str) -> None:
+    destinations = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    chosen = infer_auto_destination(destinations, query, title)
+    assert chosen is not None
+    assert chosen.path == expected_path
+
+
+def test_infer_auto_destination_empty() -> None:
+    assert infer_auto_destination({}, "dune") is None

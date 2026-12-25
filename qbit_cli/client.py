@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from qbit_cli.models import SearchResult, TorrentInfo
+from qbit_cli.models import ProbeResult, SearchResult, TorrentInfo
 from qbit_cli.utils import extract_search_id, find_new_hashes
 
 
@@ -85,14 +85,35 @@ class QBitClient:
                 except urllib.error.URLError:
                     pass
 
-    def add_torrent(self, download_url: str, save_path: str) -> str:
+    def add_torrent(
+        self, download_url: str, save_path: str, downloader: str = ""
+    ) -> str:
         """Queue a torrent download in qBittorrent with an explicit save path."""
-        return self.api_post(
-            "/api/v2/torrents/add",
+        payload = {
+            "urls": download_url,
+            "savepath": save_path,
+            "autoTMM": "false",
+        }
+        if downloader and not download_url.lower().startswith("magnet:"):
+            try:
+                return self.api_post(
+                    "/api/v2/torrents/add",
+                    {**payload, "downloader": downloader},
+                )
+            except urllib.error.HTTPError as exc:
+                if exc.code not in {400, 415}:
+                    raise
+        return self.api_post("/api/v2/torrents/add", payload)
+
+    def delete_torrents(self, hashes: set[str], delete_files: bool = True) -> None:
+        """Delete the specified torrent hashes from qBittorrent."""
+        if not hashes:
+            return
+        self.api_post(
+            "/api/v2/torrents/delete",
             {
-                "urls": download_url,
-                "savepath": save_path,
-                "autoTMM": "false",
+                "hashes": "|".join(sorted(hashes)),
+                "deleteFiles": "true" if delete_files else "false",
             },
         )
 
@@ -119,4 +140,68 @@ class QBitClient:
                 return new_hashes
             if time.monotonic() >= deadline:
                 return set()
+            time.sleep(poll_interval)
+
+    def verify_added_torrent(
+        self,
+        before_hashes: set[str],
+        expected_hash: str | None = None,
+        appear_timeout: float = 6.0,
+        meta_timeout: float = 12.0,
+        poll_interval: float = 0.5,
+    ) -> ProbeResult:
+        """Wait for a newly queued torrent to resolve metadata and show live seeds."""
+        start = time.monotonic()
+        discovered_new: set[str] = set()
+        expected = expected_hash.lower() if expected_hash else None
+
+        while True:
+            current = self.get_torrents("all")
+            discovered_new |= find_new_hashes(before_hashes, current)
+
+            if not discovered_new and expected:
+                for torrent in current:
+                    if (
+                        torrent.hash.lower() == expected
+                        or torrent.infohash_v1.lower() == expected
+                    ):
+                        if torrent.is_failed_state:
+                            return ProbeResult(
+                                ok=False,
+                                hashes=set(),
+                                already_existed=True,
+                                reason=f"Existing torrent in '{torrent.state}' state",
+                            )
+                        return ProbeResult(
+                            ok=True,
+                            hashes={torrent.hash},
+                            already_existed=True,
+                        )
+
+            if discovered_new:
+                targets = [t for t in current if t.hash in discovered_new]
+                if targets and all(t.is_failed_state for t in targets):
+                    self.delete_torrents(discovered_new, delete_files=True)
+                    return ProbeResult(
+                        ok=False,
+                        hashes=set(),
+                        reason=f"Torrent entered '{targets[0].state}' state",
+                    )
+                if any(t.has_live_swarm for t in targets):
+                    return ProbeResult(ok=True, hashes=discovered_new)
+
+            now = time.monotonic()
+            if not discovered_new and now >= start + appear_timeout:
+                return ProbeResult(
+                    ok=False,
+                    hashes=set(),
+                    reason="Torrent failed to appear in qBittorrent",
+                )
+            if discovered_new and now >= start + meta_timeout:
+                self.delete_torrents(discovered_new, delete_files=True)
+                return ProbeResult(
+                    ok=False,
+                    hashes=set(),
+                    reason="No metadata or active seeds found",
+                )
             time.sleep(poll_interval)

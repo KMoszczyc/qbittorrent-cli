@@ -71,6 +71,8 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
                         "nbSeeders": 50,
                         "nbLeechers": 2,
                         "fileUrl": "magnet:?xt=1",
+                        "pubDate": 1735689600,
+                        "engineName": "ubuntu_plugin",
                     }
                 ]
             }
@@ -83,6 +85,8 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
 
     assert len(results) == 1
     assert results[0].file_name == "Ubuntu.iso"
+    assert results[0].pub_date == 1735689600
+    assert results[0].engine_name == "ubuntu_plugin"
     urls = [item[1] for item in recorded]
     assert urls[-2].endswith("/api/v2/search/stop")
     assert urls[-1].endswith("/api/v2/search/delete")
@@ -106,6 +110,30 @@ def test_add_torrent_and_get_torrents() -> None:
     torrents = client.get_torrents("completed")
     assert len(torrents) == 1
     assert torrents[0].hash == "abc"
+
+
+def test_add_torrent_downloader_fallback_on_400() -> None:
+    err = urllib.error.HTTPError(
+        "http://127.0.0.1:8085/api/v2/torrents/add", 400, "Bad Request", {}, None
+    )
+    client, recorded = _make_client([err, "Ok."])
+
+    resp = client.add_torrent(
+        "https://example.com/item", "/media/plex/Movies", downloader="1337x"
+    )
+    assert resp == "Ok."
+    assert b"downloader=1337x" in recorded[0][2]
+    assert b"downloader=" not in recorded[1][2]
+
+
+def test_delete_torrents() -> None:
+    client, recorded = _make_client(["Ok."])
+    client.delete_torrents(set())
+    assert recorded == []
+
+    client.delete_torrents({"b", "a"}, delete_files=True)
+    assert recorded[0][1].endswith("/api/v2/torrents/delete")
+    assert recorded[0][2] == b"hashes=a%7Cb&deleteFiles=true"
 
 
 def test_get_torrents_rejects_non_list() -> None:
@@ -145,3 +173,94 @@ def test_wait_for_new_torrents(
         client.wait_for_new_torrents({"old"}, timeout=5.0, poll_interval=0.01)
         == expected
     )
+
+
+def test_verify_added_torrent_succeeds_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 0.2, 0.5])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+    client, _ = _make_client(
+        [
+            json.dumps(
+                [
+                    {"hash": "old", "size": 100, "state": "uploading"},
+                    {
+                        "hash": "new1",
+                        "size": 5000,
+                        "state": "downloading",
+                        "num_seeds": 3,
+                    },
+                ]
+            )
+        ]
+    )
+
+    probe = client.verify_added_torrent({"old"})
+    assert probe.ok is True
+    assert probe.hashes == {"new1"}
+    assert probe.already_existed is False
+
+
+def test_verify_added_torrent_existing_hash_not_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 0.2])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+    client, recorded = _make_client(
+        [
+            json.dumps(
+                [
+                    {
+                        "hash": "a" * 40,
+                        "infohash_v1": "a" * 40,
+                        "size": 1000,
+                        "state": "uploading",
+                        "progress": 1.0,
+                    }
+                ]
+            )
+        ]
+    )
+
+    probe = client.verify_added_torrent({"a" * 40}, expected_hash="a" * 40)
+    assert probe.ok is True
+    assert probe.already_existed is True
+    assert probe.hashes == {"a" * 40}
+    assert all("/delete" not in item[1] for item in recorded)
+
+
+def test_verify_added_torrent_appear_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 7.0])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+    client, recorded = _make_client([json.dumps([{"hash": "old"}])])
+
+    probe = client.verify_added_torrent({"old"}, appear_timeout=6.0)
+    assert probe.ok is False
+    assert "failed to appear" in probe.reason
+    assert all("/delete" not in item[1] for item in recorded)
+
+
+def test_verify_added_torrent_meta_timeout_deletes_dead_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 13.0])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+    client, recorded = _make_client(
+        [
+            json.dumps(
+                [
+                    {"hash": "dead1", "size": 0, "state": "metaDL", "num_seeds": 0},
+                ]
+            ),
+            "",
+        ]
+    )
+
+    probe = client.verify_added_torrent(set(), meta_timeout=12.0)
+    assert probe.ok is False
+    assert "No metadata" in probe.reason
+    assert recorded[-1][1].endswith("/api/v2/torrents/delete")
+    assert b"hashes=dead1" in recorded[-1][2]

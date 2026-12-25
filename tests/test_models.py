@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from qbit_cli.models import SearchResult, TorrentInfo
+from qbit_cli.models import ReleaseTraits, SearchResult, TorrentInfo
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected_url"),
+    ("raw", "expected_url", "expected_pub", "expected_engine", "expected_plugin"),
     [
         (
             {
@@ -18,8 +18,13 @@ from qbit_cli.models import SearchResult, TorrentInfo
                 "nbLeechers": 2,
                 "fileUrl": "magnet:?xt=urn:btih:abc",
                 "descrLink": "https://example.com/1",
+                "pubDate": 1735689600,
+                "engineName": "1337x",
             },
             "magnet:?xt=urn:btih:abc",
+            1735689600,
+            "1337x",
+            False,
         ),
         (
             {
@@ -29,14 +34,42 @@ from qbit_cli.models import SearchResult, TorrentInfo
                 "nbLeechers": None,
                 "fileUrl": "",
                 "descrLink": "https://example.com/fallback",
+                "pub_date": 1700000000,
+                "engineName": "limetorrents",
             },
             "https://example.com/fallback",
+            1700000000,
+            "limetorrents",
+            True,
+        ),
+        (
+            {
+                "fileName": "NoMeta.mkv",
+                "fileSize": 500,
+                "nbSeeders": 1,
+                "nbLeechers": 0,
+                "fileUrl": "https://example.com/a.torrent",
+                "descrLink": "",
+            },
+            "https://example.com/a.torrent",
+            -1,
+            "",
+            False,
         ),
     ],
 )
-def test_search_result_from_api_and_download_url(raw: dict, expected_url: str) -> None:
+def test_search_result_from_api_and_download_url(
+    raw: dict,
+    expected_url: str,
+    expected_pub: int,
+    expected_engine: str,
+    expected_plugin: bool,
+) -> None:
     result = SearchResult.from_api(raw)
     assert result.download_url == expected_url
+    assert result.pub_date == expected_pub
+    assert result.engine_name == expected_engine
+    assert result.use_plugin_downloader is expected_plugin
     assert result.file_size >= 0
     assert result.seeders >= 0
     assert result.leechers >= 0
@@ -126,3 +159,117 @@ def test_torrent_info_from_api_and_states(
     assert torrent.is_completed is expected_completed
     assert torrent.is_downloading is expected_downloading
     assert torrent.downloaded == expected_dl
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_failed", "expected_meta", "expected_live"),
+    [
+        (
+            {"hash": "1", "state": "metaDL", "size": 0, "num_seeds": 0},
+            False,
+            False,
+            False,
+        ),
+        (
+            {"hash": "2", "state": "stalledDL", "size": 1000, "num_seeds": 0},
+            False,
+            True,
+            False,
+        ),
+        (
+            {"hash": "3", "state": "stalledDL", "size": 1000, "num_seeds": 2},
+            False,
+            True,
+            True,
+        ),
+        (
+            {
+                "hash": "4",
+                "state": "stalledDL",
+                "size": 1000,
+                "num_complete": 4,
+            },
+            False,
+            True,
+            True,
+        ),
+        (
+            {
+                "hash": "5",
+                "state": "stalledDL",
+                "size": 1000,
+                "availability": 1.0,
+            },
+            False,
+            True,
+            True,
+        ),
+        (
+            {
+                "hash": "6",
+                "state": "error",
+                "size": 1000,
+                "num_seeds": 5,
+            },
+            True,
+            True,
+            False,
+        ),
+        (
+            {
+                "hash": "7",
+                "state": "uploading",
+                "size": 1000,
+                "progress": 1.0,
+            },
+            False,
+            True,
+            True,
+        ),
+    ],
+)
+def test_torrent_info_swarm_properties(
+    raw: dict,
+    expected_failed: bool,
+    expected_meta: bool,
+    expected_live: bool,
+) -> None:
+    torrent = TorrentInfo.from_api(raw)
+    assert torrent.is_failed_state is expected_failed
+    assert torrent.metadata_ready is expected_meta
+    assert torrent.has_live_swarm is expected_live
+
+
+@pytest.mark.parametrize(
+    ("traits", "expected"),
+    [
+        (
+            ReleaseTraits(
+                resolution="2160p",
+                hdr="DV+HDR",
+                bit_depth="10b*",
+                video_codec="x265",
+                audio_codec="EAC3",
+            ),
+            "4K DV+HDR 10b* x265 EAC3",
+        ),
+        (
+            ReleaseTraits(
+                resolution="1080p",
+                bit_depth="10b",
+                video_codec="x265",
+                audio_codec="DTS",
+                has_dts=True,
+                dts_only=True,
+            ),
+            "1080p 10b x265 DTS!",
+        ),
+        (
+            ReleaseTraits(is_junk=True, resolution="1080p"),
+            "JUNK 1080p",
+        ),
+        (ReleaseTraits(), "-"),
+    ],
+)
+def test_release_traits_format_tags(traits: ReleaseTraits, expected: str) -> None:
+    assert traits.format_tags() == expected

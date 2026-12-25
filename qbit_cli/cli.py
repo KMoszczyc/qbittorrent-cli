@@ -9,8 +9,12 @@ import urllib.error
 
 from qbit_cli.client import QBitClient
 from qbit_cli.display import print_search_table, print_torrents_table, watch_torrents
-from qbit_cli.models import Destination
+from qbit_cli.models import Destination, ProbeResult, SearchResult
+from qbit_cli.scoring import parse_release_traits, rank_recommendations
 from qbit_cli.utils import (
+    extract_btih,
+    fmt_size,
+    infer_auto_destination,
     is_torrent_link,
     normalize_torrent_link,
     parse_destinations,
@@ -20,6 +24,7 @@ from qbit_cli.utils import (
 )
 
 DEFAULT_SEARCH_LIMIT = 20
+AUTO_MAX_ATTEMPTS = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,9 +41,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-s",
         "--sort",
-        choices=["seeders", "name", "size"],
+        choices=["seeders", "name", "size", "best"],
         default="seeders",
-        help="Sort search results by seeders, name, or size (default: seeders)",
+        help="Sort search results by seeders, name, size, or best (default: seeders)",
+    )
+    parser.add_argument(
+        "-A",
+        "--auto",
+        action="store_true",
+        help="Automatically pick, queue, and verify the best torrent candidate",
+    )
+    parser.add_argument(
+        "-R",
+        "--remux",
+        action="store_true",
+        help="Prefer high-bitrate REMUX releases (40-100 GB movie target)",
     )
     parser.add_argument(
         "-n",
@@ -143,6 +160,47 @@ def queue_and_watch(
     return 0
 
 
+def queue_and_verify(
+    client: QBitClient,
+    candidate: SearchResult,
+    dest: Destination,
+) -> ProbeResult:
+    """Queue a search candidate using plugin resolver when needed and verify liveness."""
+    before_hashes = {t.hash for t in client.get_torrents("all") if t.hash}
+    downloader = candidate.engine_name if candidate.use_plugin_downloader else ""
+    if downloader:
+        resp = client.add_torrent(
+            candidate.download_url, dest.path, downloader=downloader
+        )
+    else:
+        resp = client.add_torrent(candidate.download_url, dest.path)
+
+    if resp.strip().upper() != "OK.":
+        return ProbeResult(
+            ok=False,
+            hashes=set(),
+            reason=f"qBittorrent response: {resp.strip()}",
+        )
+
+    expected_hash = extract_btih(candidate.download_url)
+    return client.verify_added_torrent(before_hashes, expected_hash=expected_hash)
+
+
+def _finish_verified_queue(
+    client: QBitClient,
+    probe: ProbeResult,
+    dest: Destination,
+    watch: bool,
+) -> int:
+    if probe.already_existed:
+        print(f"Already in qBittorrent -> {dest.path}")
+    else:
+        print(f"Queued -> {dest.path}")
+    if watch:
+        return run_watch(client, target_hashes=probe.hashes)
+    return 0
+
+
 def run_add(
     client: QBitClient,
     raw_link: str,
@@ -170,6 +228,44 @@ def run_add(
     return queue_and_watch(client, link, chosen_dest, watch)
 
 
+def run_auto_selection(
+    client: QBitClient,
+    candidates: list[SearchResult],
+    query: str,
+    destinations: dict[str, Destination],
+    watch: bool,
+    dest: Destination | None = None,
+) -> tuple[int | None, set[int]]:
+    """Try up to AUTO_MAX_ATTEMPTS top candidates, returning (exit_code_or_None, tried_ids)."""
+    tried_ids: set[int] = set()
+    attempts = candidates[:AUTO_MAX_ATTEMPTS]
+    total = len(attempts)
+
+    for idx, candidate in enumerate(attempts, 1):
+        tried_ids.add(id(candidate))
+        chosen_dest = (
+            dest
+            if dest is not None
+            else infer_auto_destination(destinations, query, candidate.file_name)
+        )
+        if chosen_dest is None:
+            print("No destination configured.", file=sys.stderr)
+            return 1, tried_ids
+
+        tags = parse_release_traits(candidate.file_name, query=query).format_tags()
+        print(
+            f"[Auto {idx}/{total}] {candidate.file_name} "
+            f"({fmt_size(candidate.file_size)}, {candidate.seeders} seeds, {tags})"
+        )
+        probe = queue_and_verify(client, candidate, chosen_dest)
+        if probe.ok:
+            return _finish_verified_queue(client, probe, chosen_dest, watch), tried_ids
+        print(f"  Skipped: {probe.reason}", file=sys.stderr)
+
+    print("Auto-selection could not verify a working torrent.", file=sys.stderr)
+    return None, tried_ids
+
+
 def run_search(
     client: QBitClient,
     query: str,
@@ -178,33 +274,79 @@ def run_search(
     destinations: dict[str, Destination],
     watch: bool,
     dest: Destination | None = None,
+    auto: bool = False,
+    remux: bool = False,
 ) -> int:
-    """Search torrents, prompt selection/destination, queue download, and watch."""
-    print(f"Searching for '{query}' (sorted by {sort_by})...")
+    """Search torrents, run auto-selection or interactive table, verify, and watch."""
+    mode = "remux" if remux else "everyday"
+    print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
     raw_results = client.search_torrents(query)
     if not raw_results:
         print("No results found.")
         return 0
 
-    sorted_results = sort_search_results(raw_results, sort_by)
-    shown = print_search_table(sorted_results, limit)
+    rec_ranks, candidates = rank_recommendations(raw_results, query=query, remux=remux)
+    tried_ids: set[int] = set()
+    if auto:
+        exit_code, tried_ids = run_auto_selection(
+            client=client,
+            candidates=candidates,
+            query=query,
+            destinations=destinations,
+            watch=watch,
+            dest=dest,
+        )
+        if exit_code is not None:
+            return exit_code
+        if not sys.stdin.isatty():
+            return 1
 
-    pick = input("Select torrent # to download (Enter to quit): ").strip()
-    if not pick.isdigit() or not (1 <= int(pick) <= len(shown)):
-        print("Cancelled.")
-        return 0
+    display_pool = [r for r in raw_results if id(r) not in tried_ids] or raw_results
+    sorted_results = sort_search_results(
+        display_pool, sort_by, query=query, remux=remux
+    )
+    shown = print_search_table(
+        sorted_results, limit, query=query, remux=remux, rec_ranks=rec_ranks
+    )
 
-    chosen = shown[int(pick) - 1]
-    if not chosen.download_url:
-        print("Selected item has no download URL.", file=sys.stderr)
-        return 1
+    chosen_dest = dest
+    had_failure = bool(tried_ids)
+    while True:
+        try:
+            pick = input("Select torrent # to download (Enter to quit): ").strip()
+        except EOFError:
+            print("Cancelled.")
+            return 1 if had_failure else 0
 
-    chosen_dest = dest if dest is not None else prompt_destination(destinations)
-    if chosen_dest is None:
-        print("Invalid destination. Cancelled.")
-        return 0
+        if not pick.isdigit() or not (1 <= int(pick) <= len(shown)):
+            print("Cancelled.")
+            return 1 if had_failure else 0
 
-    return queue_and_watch(client, chosen.download_url, chosen_dest, watch)
+        chosen = shown[int(pick) - 1]
+        if not chosen.download_url:
+            print("Selected item has no download URL.", file=sys.stderr)
+            had_failure = True
+            if not sys.stdin.isatty():
+                return 1
+            continue
+
+        if chosen_dest is None:
+            chosen_dest = prompt_destination(destinations)
+            if chosen_dest is None:
+                print("Invalid destination. Cancelled.")
+                return 0
+
+        probe = queue_and_verify(client, chosen, chosen_dest)
+        if probe.ok:
+            return _finish_verified_queue(client, probe, chosen_dest, watch)
+
+        had_failure = True
+        print(
+            f"{probe.reason}. Try another torrent # (or Enter to quit).",
+            file=sys.stderr,
+        )
+        if not sys.stdin.isatty():
+            return 1
 
 
 def main(
@@ -272,6 +414,8 @@ def main(
             destinations=destinations,
             watch=not args.no_watch,
             dest=dest,
+            auto=args.auto,
+            remux=args.remux,
         )
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error connecting to qBittorrent at {base_url}: {exc}", file=sys.stderr)
