@@ -54,9 +54,18 @@ _AUD_AC3_RE = _tok(
 _AUD_FLAC_RE = _tok(rf"flac{_CH}")
 _AUD_PCM_RE = _tok(rf"(?:lpcm|pcm){_CH}")
 _AUD_AAC_RE = _tok(rf"aac{_CH}")
+_AUD_ATMOS_RE = _tok(r"(?:dolby[ ._-]?)?atmos")
 
 _VIDEO_EXT_RE = re.compile(r"\.(?:mkv|mp4|avi|mov|wmv|ts|m2ts)$", re.IGNORECASE)
 _BAD_EXT_RE = re.compile(r"\.(?:exe|bat|msi|scr)$", re.IGNORECASE)
+_ED_DC_RE = _tok(
+    r"director'?s?[ ._-]?cut|dir[ ._-]?cut|final[ ._-]?cut|ultimate[ ._-]?(?:cut|edition)"
+)
+_ED_EXT_RE = _tok(
+    r"extended(?:[ ._-]?(?:cut|edition|ed|version|remastered))?|"
+    r"ext[ ._-]?(?:cut|edition|ed|rem(?:astered)?|ver(?:sion)?)|"
+    r"(?:19|20)\d{2}[ ._-]+ext"
+)
 _JUNK_RE = _tok(
     r"(?:hd)?cam(?:rip)?|(?:hd)?ts(?:rip)?|telesync|(?:hd)?tc|telecine|"
     r"(?:dvd|bd)?scr(?:eener)?|workprint|hsbs|sbs|hou|3d|sample"
@@ -160,8 +169,11 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
     has_flac = bool(_AUD_FLAC_RE.search(title))
     has_pcm = bool(_AUD_PCM_RE.search(title))
     has_aac = bool(_AUD_AAC_RE.search(title))
+    has_atmos = bool(_AUD_ATMOS_RE.search(title))
 
-    non_dts = any([has_truehd, has_eac3, has_ac3, has_flac, has_pcm, has_aac])
+    non_dts = any(
+        [has_truehd, has_eac3, has_ac3, has_flac, has_pcm, has_aac, has_atmos]
+    )
     dts_only = has_dts and not non_dts
 
     if has_truehd:
@@ -176,6 +188,8 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
         audio_codec = "AC3"
     elif has_aac:
         audio_codec = "AAC"
+    elif has_atmos:
+        audio_codec = "EAC3"
     elif has_dts:
         audio_codec = "DTS"
     else:
@@ -183,6 +197,12 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
 
     stripped = _VIDEO_EXT_RE.sub("", title.strip())
     is_junk = bool(_BAD_EXT_RE.search(title.strip()) or _JUNK_RE.search(stripped))
+    if _ED_DC_RE.search(stripped):
+        edition = "DC"
+    elif _ED_EXT_RE.search(stripped):
+        edition = "EXT"
+    else:
+        edition = ""
     media_kind = detect_media_kind(title, query=query)
 
     return ReleaseTraits(
@@ -194,16 +214,24 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
         has_dts=has_dts,
         dts_only=dts_only,
         source=source,
+        edition=edition,
         media_kind=media_kind,
         is_junk=is_junk,
     )
 
 
-def score_size_gib(size_gib: float, media_kind: str, remux: bool) -> float:
+def score_size_gib(
+    size_gib: float, media_kind: str, remux: bool, extended: bool = False
+) -> float:
     """Score a torrent size in GiB against the target curve for media_kind and profile."""
     if size_gib <= 0:
         return 0.0
-    low, min_ideal, max_ideal, high = _SIZE_CURVES[(media_kind, remux)]
+    if extended and media_kind == "movie":
+        low, min_ideal, max_ideal, high = (
+            (25.0, 40.0, 145.0, 175.0) if remux else (6.0, 10.0, 26.0, 38.0)
+        )
+    else:
+        low, min_ideal, max_ideal, high = _SIZE_CURVES[(media_kind, remux)]
     if min_ideal <= size_gib <= max_ideal:
         return 35.0
     if low <= size_gib < min_ideal:
@@ -228,7 +256,11 @@ def score_search_result(
     traits = parse_release_traits(result.file_name, query=query)
     size_gib = max(0.0, float(result.file_size or 0) / _GIB)
     score = -500.0 if traits.is_junk else 0.0
-    score += score_size_gib(size_gib, traits.media_kind, remux=remux)
+    score += score_size_gib(
+        size_gib, traits.media_kind, remux=remux, extended=bool(traits.edition)
+    )
+    if traits.edition:
+        score += 12.0
 
     score += {
         "2160p": 28.0,
@@ -291,9 +323,11 @@ def score_search_result(
         elif traits.audio_codec == "TrueHD":
             score += 2.0
 
-    score += min(20.0, math.log10(result.seeders + 1) * 10.0)
-    if result.seeders < 3:
-        score -= 12.0
+    score += min(26.0, math.log10(result.seeders + 1) * 11.0)
+    if result.seeders < 5:
+        score -= 15.0
+    elif result.seeders < 10:
+        score -= 6.0
     return score
 
 

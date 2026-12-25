@@ -47,8 +47,8 @@ source ~/.bashrc
 ## Search Scoring & Display
 
 * **Columns**: `Rec` (`★1`–`★3` top recommendations), `Name`, `Tags`, `Size`, `Seeds`, and `Year` (tracker upload year from qBittorrent `pubDate`, or `-` if unavailable).
-* **Tags**: Compact summary of resolution, source, HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
-* **Scoring**: Optimized for everyday `10–20 GB` movies (auto-scaled for TV episodes/seasons), preferring `2160p` HDR/DV `x265` 10-bit when bitrate is healthy, penalizing bitrate-starved 4K rips and DTS-only releases, and hard-skipping `CAM`/`TS`/`SCR`/`3D` and 0-seeder results in `--auto`.
+* **Tags**: Compact summary of resolution, source, edition (`EXT`/`DC` for Extended / Director's Cut), HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
+* **Scoring**: Optimized for everyday `10–20 GB` movies (auto-scaled for TV episodes/seasons, and widened for `EXT`/`DC` movies), preferring `2160p` HDR/DV `x265` 10-bit when bitrate is healthy, favoring Extended / Director's Cut editions over theatrical cuts of comparable quality, penalizing bitrate-starved 4K rips and DTS-only releases, and hard-skipping `CAM`/`TS`/`SCR`/`3D` and 0-seeder results in `--auto`.
 * **Dead-torrent check**: After queuing, verifies metadata and live swarm seeds (exiting immediately once healthy, ~0.5–2s typical). Dead entries are deleted automatically (pre-existing torrents are never deleted) so `--auto` advances to the next candidate and manual picks re-prompt.
 * **Responsive Termux layout**: Terminals narrower than `100` columns switch to a 2-line stacked layout with untruncated release names.
 

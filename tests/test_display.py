@@ -11,6 +11,7 @@ from qbit_cli.display import (
     format_live_frame,
     print_search_table,
     print_torrents_table,
+    select_shown_results,
     should_stop_watching,
     watch_torrents,
 )
@@ -86,6 +87,93 @@ def test_print_search_table_narrow_termux(capsys: pytest.CaptureFixture[str]) ->
     assert long_name in out
     assert "42▲ 7▼" in out
     assert "4K DV+HDR 10b* x265 EAC3" in out
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected_len"),
+    [
+        (0, 0),
+        (2, 2),
+        (20, 20),
+    ],
+)
+def test_select_shown_results_keeps_top_recs_visible(
+    limit: int, expected_len: int
+) -> None:
+    high_seed_rips = [
+        SearchResult(
+            f"Movie.2001.1080p.Rip.{i}.mkv",
+            int(5 * GIB),
+            500 - i * 10,
+            10,
+            f"magnet:?xt=rip{i}",
+            "",
+        )
+        for i in range(20)
+    ]
+    recs = [
+        SearchResult(
+            f"Movie.2001.2160p.DV.HDR.x265.EAC3.{i}.mkv",
+            int(15 * GIB),
+            60 - i * 10,
+            5,
+            f"magnet:?xt=rec{i}",
+            "",
+        )
+        for i in range(3)
+    ]
+    extra = [
+        SearchResult("Movie.2001.720p.mkv", int(2 * GIB), 10, 1, "magnet:?xt=e1", ""),
+        SearchResult("Movie.2001.480p.mkv", int(1 * GIB), 5, 1, "magnet:?xt=e2", ""),
+    ]
+    all_results = high_seed_rips + recs + extra
+    ranks = {recs[0]: 1, recs[1]: 2, recs[2]: 3}
+
+    shown = select_shown_results(all_results, limit, ranks)
+    assert len(shown) == expected_len
+    if limit == 20:
+        for rec in recs:
+            assert rec in shown
+        assert [r.seeders for r in shown] == sorted(
+            (r.seeders for r in shown), reverse=True
+        )
+
+
+def test_print_search_table_shows_off_page_recommendations(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    high_seed_rips = [
+        SearchResult(
+            f"LOTR.2001.1080p.Rip.{i}.mkv",
+            int(5.4 * GIB),
+            1000 - i * 20,
+            10,
+            f"magnet:?xt=rip{i}",
+            "",
+        )
+        for i in range(20)
+    ]
+    recs = [
+        SearchResult(
+            f"LOTR.2001.2160p.DV.HDR.x265.EAC3.{i}.mkv",
+            int(14.7 * GIB),
+            60 - i * 10,
+            5,
+            f"magnet:?xt=rec{i}",
+            "",
+        )
+        for i in range(3)
+    ]
+    all_results = high_seed_rips + recs
+    shown = print_search_table(all_results, limit=20, query="lotr", term_width=130)
+    assert len(shown) == 20
+    assert [r.seeders for r in shown] == sorted(
+        (r.seeders for r in shown), reverse=True
+    )
+    out = capsys.readouterr().out
+    assert "★1" in out
+    assert "★2" in out
+    assert "★3" in out
 
 
 def test_print_torrents_table(capsys: pytest.CaptureFixture[str]) -> None:

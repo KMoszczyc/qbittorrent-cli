@@ -166,6 +166,17 @@ def test_detect_media_kind(title: str, query: str, expected: str) -> None:
             "",
             False,
         ),
+        (
+            "Movie.2024.2160p.WEB-DL.Atmos.H.265",
+            "2160p",
+            "",
+            "-",
+            "x265",
+            "EAC3",
+            False,
+            "WEB-DL",
+            False,
+        ),
     ],
 )
 def test_parse_release_traits(
@@ -308,6 +319,98 @@ def test_score_search_result_scales_for_tv_episodes() -> None:
     assert score_search_result(ep_3gb, query="severance s02e03") > score_search_result(
         ep_16gb, query="severance s02e03"
     )
+
+
+@pytest.mark.parametrize(
+    ("title", "expected_edition"),
+    [
+        ("Lord.of.the.Rings.2001.EXTENDED.2160p.BluRay.x265", "EXT"),
+        ("Lord.of.the.Rings.2001.Ext.Rem.2160p.x265", "EXT"),
+        ("Gladiator.2000.Extended.Cut.2160p.HDR.x265", "EXT"),
+        ("Blade.Runner.1982.Final.Cut.2160p.DV.x265", "DC"),
+        ("Aliens.1986.Director's Cut.1080p.BluRay.x265", "DC"),
+        ("Kingdom.of.Heaven.2005.Directors.Cut.2160p.x265", "DC"),
+        ("Batman.v.Superman.2016.Ultimate.Edition.2160p", "DC"),
+        ("Dune.Part.Two.2024.2160p.WEB-DL.DV.HDR.x265", ""),
+        ("Lord.of.the.Rings.2001.THEATRICAL.1080p.mkv", ""),
+    ],
+)
+def test_parse_release_traits_edition(title: str, expected_edition: str) -> None:
+    assert parse_release_traits(title).edition == expected_edition
+
+
+@pytest.mark.parametrize(
+    ("size_gib", "remux", "extended", "expected"),
+    [
+        (24.0, False, True, 35.0),
+        (139.0, True, True, 35.0),
+    ],
+)
+def test_score_size_gib_extended_widens_movie_bounds(
+    size_gib: float, remux: bool, extended: bool, expected: float
+) -> None:
+    assert (
+        score_size_gib(size_gib, media_kind="movie", remux=remux, extended=extended)
+        == expected
+    )
+
+
+def test_score_search_result_favors_extended_and_directors_cut() -> None:
+    theatrical = SearchResult(
+        "LOTR.2001.2160p.HDR.x265.EAC3",
+        int(15 * GIB),
+        150,
+        5,
+        "magnet:?xt=urn:btih:1",
+        "",
+    )
+    extended = SearchResult(
+        "LOTR.2001.EXTENDED.2160p.HDR.x265.EAC3",
+        int(15 * GIB),
+        150,
+        5,
+        "magnet:?xt=urn:btih:2",
+        "",
+    )
+    directors_cut = SearchResult(
+        "LOTR.2001.Directors.Cut.2160p.HDR.x265.EAC3",
+        int(15 * GIB),
+        150,
+        5,
+        "magnet:?xt=urn:btih:3",
+        "",
+    )
+    tiny_extended = SearchResult(
+        "LOTR.2001.EXTENDED.1080p.x264",
+        int(1.4 * GIB),
+        400,
+        10,
+        "magnet:?xt=urn:btih:4",
+        "",
+    )
+    assert score_search_result(extended) > score_search_result(theatrical)
+    assert score_search_result(directors_cut) > score_search_result(theatrical)
+    assert score_search_result(theatrical) > score_search_result(tiny_extended)
+
+
+def test_score_search_result_prefers_well_seeded_over_barely_seeded() -> None:
+    low_seed = SearchResult(
+        "LOTR.2001.2160p.HDR.x265.EAC3",
+        int(14.7 * GIB),
+        3,
+        1,
+        "magnet:?xt=urn:btih:1",
+        "",
+    )
+    high_seed = SearchResult(
+        "LOTR.2001.2160p.HDR",
+        int(14.7 * GIB),
+        190,
+        10,
+        "magnet:?xt=urn:btih:2",
+        "",
+    )
+    assert score_search_result(high_seed) > score_search_result(low_seed)
 
 
 def test_rank_recommendations_excludes_junk_and_zero_seeds() -> None:

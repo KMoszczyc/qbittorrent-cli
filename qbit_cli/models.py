@@ -202,6 +202,7 @@ class ReleaseTraits:
     has_dts: bool = False
     dts_only: bool = False
     source: str = ""
+    edition: str = ""
     media_kind: str = "movie"
     is_junk: bool = False
 
@@ -216,6 +217,8 @@ class ReleaseTraits:
             tokens.append(self.resolution)
         if self.source == "REMUX":
             tokens.append("REMUX")
+        if self.edition:
+            tokens.append(self.edition)
         if self.hdr:
             tokens.append(self.hdr)
         if self.bit_depth != "-":

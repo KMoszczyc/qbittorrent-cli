@@ -265,6 +265,28 @@ def test_torrent_info_swarm_properties(
             "1080p 10b x265 DTS!",
         ),
         (
+            ReleaseTraits(
+                resolution="2160p",
+                edition="EXT",
+                hdr="DV+HDR",
+                bit_depth="10b*",
+                video_codec="x265",
+                audio_codec="EAC3",
+            ),
+            "4K EXT DV+HDR 10b* x265 EAC3",
+        ),
+        (
+            ReleaseTraits(
+                resolution="2160p",
+                source="REMUX",
+                edition="DC",
+                hdr="HDR",
+                bit_depth="10b*",
+                audio_codec="TrueHD",
+            ),
+            "4K REMUX DC HDR 10b* TrueHD",
+        ),
+        (
             ReleaseTraits(is_junk=True, resolution="1080p"),
             "JUNK 1080p",
         ),

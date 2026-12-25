@@ -24,6 +24,40 @@ from qbit_cli.utils import (
 NARROW_TERM_THRESHOLD = 100
 
 
+def select_shown_results(
+    results: list[SearchResult],
+    limit: int,
+    ranks: dict[SearchResult, int],
+) -> list[SearchResult]:
+    """Select up to limit results while keeping globally ranked recommendations visible."""
+    if limit <= 0:
+        return []
+    if len(results) <= limit or limit < 3 or not ranks:
+        return results[:limit]
+
+    top = list(results[:limit])
+    ordered_recs = [
+        item
+        for item, _ in sorted(ranks.items(), key=lambda kv: kv[1])
+        if item in results
+    ]
+    missing_recs = [item for item in ordered_recs if item not in top]
+    if not missing_recs:
+        return top
+
+    to_drop = len(missing_recs)
+    kept: list[SearchResult] = []
+    for item in reversed(top):
+        if to_drop > 0 and item not in ranks:
+            to_drop -= 1
+            continue
+        kept.append(item)
+    kept.reverse()
+
+    missing_sorted = sorted(missing_recs, key=lambda item: results.index(item, limit))
+    return (kept + missing_sorted)[:limit]
+
+
 def print_search_table(
     results: list[SearchResult],
     limit: int,
@@ -34,12 +68,12 @@ def print_search_table(
     term_width: int | None = None,
 ) -> list[SearchResult]:
     """Print search results responsively (wide table or 2-line Termux view)."""
-    shown = results[:limit]
     ranks = (
         rec_ranks
         if rec_ranks is not None
         else rank_recommendations(results, query=query, remux=remux)[0]
     )
+    shown = select_shown_results(results, limit, ranks)
     width = (
         shutil.get_terminal_size((120, 24)).columns
         if term_width is None
@@ -62,8 +96,8 @@ def print_search_table(
         print()
         return shown
 
-    tags_w = 26
-    name_w = max(32, min(72, width - 63))
+    tags_w = 28
+    name_w = max(30, min(72, width - 65))
     print(
         f"\n{'#':>3}  {'Rec':>3}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
         f"{'Size':>9}  {'Seeds':>6}  {'Year':>4}"
