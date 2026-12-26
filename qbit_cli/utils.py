@@ -106,6 +106,8 @@ def sort_search_results(
     sort_by: str,
     query: str = "",
     remux: bool = False,
+    *,
+    priority: str | None = None,
 ) -> list[SearchResult]:
     """Sort search results by seeders, name, size, or quality score ('best')."""
     if sort_by == "name":
@@ -115,7 +117,10 @@ def sort_search_results(
     if sort_by == "best":
         return sorted(
             results,
-            key=lambda r: (score_search_result(r, query=query, remux=remux), r.seeders),
+            key=lambda r: (
+                score_search_result(r, query=query, remux=remux, priority=priority),
+                r.seeders,
+            ),
             reverse=True,
         )
     return sorted(results, key=lambda r: r.seeders, reverse=True)

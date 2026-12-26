@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+PRIORITY_PROFILES: tuple[str, ...] = ("quality", "remux", "fast", "small")
+DEFAULT_PRIORITY = "quality"
+
 DOWNLOADING_STATES = frozenset(
     {
         "downloading",
@@ -203,6 +206,7 @@ class ReleaseTraits:
     dts_only: bool = False
     source: str = ""
     edition: str = ""
+    remastered: bool = False
     media_kind: str = "movie"
     is_junk: bool = False
 
@@ -219,6 +223,8 @@ class ReleaseTraits:
             tokens.append("REMUX")
         if self.edition:
             tokens.append(self.edition)
+        if self.remastered:
+            tokens.append("RM")
         if self.hdr:
             tokens.append(self.hdr)
         if self.bit_depth != "-":

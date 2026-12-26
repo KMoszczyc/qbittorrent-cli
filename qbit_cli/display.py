@@ -24,38 +24,55 @@ from qbit_cli.utils import (
 NARROW_TERM_THRESHOLD = 100
 
 
+def partition_search_results(
+    results: list[SearchResult],
+    limit: int,
+    ranks: dict[SearchResult, int],
+) -> tuple[list[SearchResult], list[SearchResult]]:
+    """Split results into (pinned_recommendations, remaining_results) up to limit.
+
+    Hides 0-seeder rows when any seeded result exists.
+    """
+    if limit <= 0 or not results:
+        return [], []
+    seeded = [r for r in results if r.seeders > 0]
+    pool = seeded if seeded else list(results)
+    pool_set = set(pool)
+
+    ordered_recs = [
+        item
+        for item, _ in sorted(ranks.items(), key=lambda kv: kv[1])
+        if item in pool_set
+    ]
+    pinned: list[SearchResult] = []
+    pinned_set: set[SearchResult] = set()
+    for item in ordered_recs:
+        if item in pinned_set:
+            continue
+        pinned.append(item)
+        pinned_set.add(item)
+        if len(pinned) >= limit:
+            break
+
+    remaining_limit = max(0, limit - len(pinned))
+    others: list[SearchResult] = []
+    for item in pool:
+        if len(others) >= remaining_limit:
+            break
+        if item in pinned_set:
+            continue
+        others.append(item)
+    return pinned, others
+
+
 def select_shown_results(
     results: list[SearchResult],
     limit: int,
     ranks: dict[SearchResult, int],
 ) -> list[SearchResult]:
-    """Select up to limit results while keeping globally ranked recommendations visible."""
-    if limit <= 0:
-        return []
-    if len(results) <= limit or limit < 3 or not ranks:
-        return results[:limit]
-
-    top = list(results[:limit])
-    ordered_recs = [
-        item
-        for item, _ in sorted(ranks.items(), key=lambda kv: kv[1])
-        if item in results
-    ]
-    missing_recs = [item for item in ordered_recs if item not in top]
-    if not missing_recs:
-        return top
-
-    to_drop = len(missing_recs)
-    kept: list[SearchResult] = []
-    for item in reversed(top):
-        if to_drop > 0 and item not in ranks:
-            to_drop -= 1
-            continue
-        kept.append(item)
-    kept.reverse()
-
-    missing_sorted = sorted(missing_recs, key=lambda item: results.index(item, limit))
-    return (kept + missing_sorted)[:limit]
+    """Select up to limit results with top recommendations pinned first."""
+    pinned, others = partition_search_results(results, limit, ranks)
+    return pinned + others
 
 
 def print_search_table(
@@ -64,16 +81,21 @@ def print_search_table(
     *,
     query: str = "",
     remux: bool = False,
+    priority: str | None = None,
     rec_ranks: dict[SearchResult, int] | None = None,
     term_width: int | None = None,
 ) -> list[SearchResult]:
-    """Print search results responsively (wide table or 2-line Termux view)."""
+    """Print search results with pinned top recommendations separated from the rest."""
     ranks = (
         rec_ranks
         if rec_ranks is not None
-        else rank_recommendations(results, query=query, remux=remux)[0]
+        else rank_recommendations(results, query=query, remux=remux, priority=priority)[
+            0
+        ]
     )
-    shown = select_shown_results(results, limit, ranks)
+    pinned, others = partition_search_results(results, limit, ranks)
+    shown = pinned + others
+    split_idx = len(pinned)
     width = (
         shutil.get_terminal_size((120, 24)).columns
         if term_width is None
@@ -93,16 +115,19 @@ def print_search_table(
             tags = traits.format_tags()
             print(f"{idx:>2}.{rec_part} {item.file_name}")
             print(f"    {size} | {item.seeders}▲ {item.leechers}▼ | {year} | {tags}")
+            if idx == split_idx and others:
+                print("-" * sep_w)
         print()
         return shown
 
     tags_w = 28
     name_w = max(30, min(72, width - 65))
+    line_w = 3 + 2 + 3 + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 4
     print(
         f"\n{'#':>3}  {'Rec':>3}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
         f"{'Size':>9}  {'Seeds':>6}  {'Year':>4}"
     )
-    print("-" * (3 + 2 + 3 + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 4))
+    print("-" * line_w)
     for idx, item in enumerate(shown, 1):
         rank = ranks.get(item)
         rec = f"★{rank}" if rank else ""
@@ -116,6 +141,8 @@ def print_search_table(
             f"{idx:>3}  {rec:>3}  {name:<{name_w}}  {tags:<{tags_w}}  "
             f"{size:>9}  {item.seeders:>6}  {year:>4}"
         )
+        if idx == split_idx and others:
+            print("-" * line_w)
     print()
     return shown
 

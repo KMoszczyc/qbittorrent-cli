@@ -9,6 +9,7 @@ from qbit_cli.scoring import (
     detect_media_kind,
     parse_release_traits,
     rank_recommendations,
+    resolve_priority,
     score_search_result,
     score_size_gib,
 )
@@ -416,7 +417,7 @@ def test_score_search_result_prefers_well_seeded_over_barely_seeded() -> None:
 def test_rank_recommendations_excludes_junk_and_zero_seeds() -> None:
     best = SearchResult(
         "Movie.2025.2160p.DV.HDR.x265.EAC3",
-        int(15 * GIB),
+        int(24 * GIB),
         30,
         2,
         "magnet:?xt=urn:btih:1",
@@ -446,6 +447,22 @@ def test_rank_recommendations_excludes_junk_and_zero_seeds() -> None:
         "magnet:?xt=urn:btih:4",
         "",
     )
+    fifth = SearchResult(
+        "Movie.2025.720p.x264",
+        int(2 * GIB),
+        8,
+        1,
+        "magnet:?xt=urn:btih:7",
+        "",
+    )
+    sixth = SearchResult(
+        "Movie.2025.480p.x264",
+        int(1 * GIB),
+        5,
+        1,
+        "magnet:?xt=urn:btih:8",
+        "",
+    )
     junk = SearchResult(
         "Movie.2025.1080p.HDCAM.x264",
         int(12 * GIB),
@@ -456,7 +473,7 @@ def test_rank_recommendations_excludes_junk_and_zero_seeds() -> None:
     )
     dead = SearchResult(
         "Movie.2025.2160p.DV.HDR.x265.EAC3",
-        int(15 * GIB),
+        int(24 * GIB),
         0,
         0,
         "magnet:?xt=urn:btih:6",
@@ -464,17 +481,229 @@ def test_rank_recommendations_excludes_junk_and_zero_seeds() -> None:
     )
 
     ranks, candidates = rank_recommendations(
-        [dead, junk, fourth, third, second, best], query="movie 2025"
+        [dead, junk, sixth, fifth, fourth, third, second, best], query="movie 2025"
     )
     assert [c.file_url for c in candidates] == [
         best.file_url,
         second.file_url,
         third.file_url,
         fourth.file_url,
+        fifth.file_url,
+        sixth.file_url,
     ]
     assert ranks[best] == 1
     assert ranks[second] == 2
     assert ranks[third] == 3
-    assert fourth not in ranks
+    assert ranks[fourth] == 4
+    assert ranks[fifth] == 5
+    assert sixth not in ranks
     assert junk not in ranks
     assert dead not in ranks
+
+
+@pytest.mark.parametrize(
+    ("priority", "remux", "expected"),
+    [
+        ("fast", True, "fast"),
+        ("small", False, "small"),
+        ("quality", False, "quality"),
+        (None, True, "remux"),
+        (None, False, "quality"),
+    ],
+)
+def test_resolve_priority(priority: str | None, remux: bool, expected: str) -> None:
+    assert resolve_priority(priority=priority, remux=remux) == expected
+
+
+def test_resolve_priority_invalid_raises() -> None:
+    with pytest.raises(ValueError, match="Unknown priority"):
+        resolve_priority(priority="bogus")
+
+
+@pytest.mark.parametrize(
+    ("title", "expected_edition", "expected_remastered", "expected_token"),
+    [
+        ("Movie.2002.REMASTERED.2160p.BluRay.x265", "", True, "RM"),
+        ("Movie.2002.4K.REMASTER.2160p.HDR.x265", "", True, "RM"),
+        ("Movie.2002.RESTORED.1080p.BluRay.x264", "", True, "RM"),
+        ("Movie.2002.EXTENDED.REMASTERED.2160p.HDR.x265", "EXT", True, "EXT RM"),
+        ("Movie.2002.1080p.BluRay.x265", "", False, ""),
+    ],
+)
+def test_parse_release_traits_remastered(
+    title: str,
+    expected_edition: str,
+    expected_remastered: bool,
+    expected_token: str,
+) -> None:
+    traits = parse_release_traits(title)
+    assert traits.edition == expected_edition
+    assert traits.remastered is expected_remastered
+    if expected_token:
+        assert expected_token in traits.format_tags()
+    else:
+        assert "RM" not in traits.format_tags()
+
+
+def test_lotr_extended_23gb_beats_starved_11_12gb_4k() -> None:
+    opt_18 = SearchResult(
+        "The Lord of the Rings The Two Towers 2002 Extended 2160p BluRay DV HDR x265 AC3",
+        int(12.5 * GIB),
+        86,
+        5,
+        "magnet:?xt=urn:btih:18",
+        "",
+    )
+    opt_19 = SearchResult(
+        "The Lord of the Rings The Two Towers 2002 Extended 2160p BluRay HDR 10bit x265 AAC",
+        int(23.3 * GIB),
+        58,
+        4,
+        "magnet:?xt=urn:btih:19",
+        "",
+    )
+    opt_20 = SearchResult(
+        "The Lord of the Rings The Two Towers 2002 Extended 2160p BluRay DV HDR 10bit x265 EAC3",
+        int(11.3 * GIB),
+        36,
+        3,
+        "magnet:?xt=urn:btih:20",
+        "",
+    )
+    s19 = score_search_result(opt_19, query="lord of the rings two towers")
+    assert s19 > score_search_result(opt_18, query="lord of the rings two towers")
+    assert s19 > score_search_result(opt_20, query="lord of the rings two towers")
+
+
+def test_good_1080p_beats_starved_and_sdr_4k() -> None:
+    good_4k = SearchResult(
+        "Film.2024.2160p.BluRay.DV.HDR.10bit.x265.EAC3",
+        int(24 * GIB),
+        40,
+        2,
+        "magnet:?xt=urn:btih:a",
+        "",
+    )
+    good_1080p = SearchResult(
+        "Film.2024.1080p.BluRay.10bit.x265.EAC3",
+        int(14 * GIB),
+        40,
+        2,
+        "magnet:?xt=urn:btih:b",
+        "",
+    )
+    starved_4k = SearchResult(
+        "Film.2024.2160p.BluRay.HDR.10bit.x265.EAC3",
+        int(8 * GIB),
+        40,
+        2,
+        "magnet:?xt=urn:btih:c",
+        "",
+    )
+    sdr_4k = SearchResult(
+        "Film.2024.2160p.BluRay.x265.EAC3",
+        int(11 * GIB),
+        40,
+        2,
+        "magnet:?xt=urn:btih:d",
+        "",
+    )
+    assert score_search_result(good_4k) > score_search_result(good_1080p)
+    assert score_search_result(good_1080p) > score_search_result(starved_4k)
+    assert score_search_result(good_1080p) > score_search_result(sdr_4k)
+
+
+@pytest.mark.parametrize(
+    ("priority", "expected_url"),
+    [
+        ("quality", "magnet:?xt=quality"),
+        ("remux", "magnet:?xt=remux"),
+        ("fast", "magnet:?xt=fast"),
+        ("small", "magnet:?xt=small"),
+    ],
+)
+def test_priority_profiles_select_expected_winner(
+    priority: str, expected_url: str
+) -> None:
+    candidates = [
+        SearchResult(
+            "Film.2024.2160p.BluRay.HDR.10bit.x265.EAC3",
+            int(24 * GIB),
+            20,
+            2,
+            "magnet:?xt=quality",
+            "",
+        ),
+        SearchResult(
+            "Film.2024.2160p.UHD.BluRay.REMUX.DV.HDR.TrueHD",
+            int(68 * GIB),
+            18,
+            2,
+            "magnet:?xt=remux",
+            "",
+        ),
+        SearchResult(
+            "Film.2024.1080p.WEB-DL.x265.EAC3",
+            int(9 * GIB),
+            900,
+            40,
+            "magnet:?xt=fast",
+            "",
+        ),
+        SearchResult(
+            "Film.2024.1080p.BluRay.10bit.x265.AAC",
+            int(4.5 * GIB),
+            60,
+            4,
+            "magnet:?xt=small",
+            "",
+        ),
+    ]
+    _, ordered = rank_recommendations(candidates, priority=priority)
+    assert ordered[0].file_url == expected_url
+
+
+@pytest.mark.parametrize("priority", ["quality", "remux", "fast", "small"])
+def test_dts_only_penalized_in_all_profiles(priority: str) -> None:
+    eac3 = SearchResult(
+        "Film.2024.2160p.BluRay.HDR.10bit.x265.EAC3",
+        int(20 * GIB),
+        30,
+        2,
+        "magnet:?xt=1",
+        "",
+    )
+    dts = SearchResult(
+        "Film.2024.2160p.BluRay.HDR.10bit.x265.DTS",
+        int(20 * GIB),
+        30,
+        2,
+        "magnet:?xt=2",
+        "",
+    )
+    assert score_search_result(eac3, priority=priority) > score_search_result(
+        dts, priority=priority
+    )
+
+
+def test_remastered_acts_as_tie_breaker() -> None:
+    plain = SearchResult(
+        "Film.2005.2160p.BluRay.HDR.10bit.x265.EAC3",
+        int(22 * GIB),
+        40,
+        2,
+        "magnet:?xt=1",
+        "",
+    )
+    remastered = SearchResult(
+        "Film.2005.REMASTERED.2160p.BluRay.HDR.10bit.x265.EAC3",
+        int(22 * GIB),
+        40,
+        2,
+        "magnet:?xt=2",
+        "",
+    )
+    assert score_search_result(remastered) > score_search_result(plain)
+    assert score_search_result(remastered) - score_search_result(
+        plain
+    ) == pytest.approx(6.0)

@@ -5,9 +5,15 @@ from __future__ import annotations
 import math
 import re
 
-from qbit_cli.models import ReleaseTraits, SearchResult
+from qbit_cli.models import (
+    DEFAULT_PRIORITY,
+    PRIORITY_PROFILES,
+    ReleaseTraits,
+    SearchResult,
+)
 
 _GIB = 1024**3
+TOP_RECOMMENDATIONS = 5
 
 
 def _tok(pattern: str) -> re.Pattern[str]:
@@ -71,20 +77,39 @@ _JUNK_RE = _tok(
     r"(?:dvd|bd)?scr(?:eener)?|workprint|hsbs|sbs|hou|3d|sample"
 )
 
-_SIZE_CURVES: dict[tuple[str, bool], tuple[float, float, float, float]] = {
-    ("movie", False): (6.0, 10.0, 20.0, 30.0),
-    ("episode", False): (0.7, 1.5, 6.0, 10.0),
-    ("season", False): (8.0, 15.0, 60.0, 95.0),
-    ("movie", True): (25.0, 40.0, 100.0, 130.0),
-    ("episode", True): (3.5, 6.0, 20.0, 30.0),
-    ("season", True): (30.0, 50.0, 250.0, 350.0),
+_REMASTERED_RE = _tok(r"(?:4k[ ._-]?)?remaster(?:ed)?|restored")
+
+_SIZE_CURVES: dict[tuple[str, str, bool, bool], tuple[float, float, float, float]] = {
+    ("quality", "movie", False, False): (4.0, 9.0, 18.0, 28.0),
+    ("quality", "movie", False, True): (5.5, 11.0, 24.0, 36.0),
+    ("quality", "movie", True, False): (8.0, 18.0, 35.0, 55.0),
+    ("quality", "movie", True, True): (10.0, 22.0, 48.0, 68.0),
+    ("quality", "episode", False, False): (0.5, 1.0, 4.0, 7.0),
+    ("quality", "episode", True, False): (1.2, 2.5, 8.0, 14.0),
+    ("quality", "season", False, False): (5.0, 10.0, 40.0, 70.0),
+    ("quality", "season", True, False): (10.0, 22.0, 80.0, 130.0),
+    ("remux", "movie", False, False): (25.0, 40.0, 100.0, 135.0),
+    ("remux", "movie", False, True): (30.0, 45.0, 150.0, 185.0),
+    ("remux", "episode", False, False): (3.5, 6.0, 20.0, 30.0),
+    ("remux", "season", False, False): (30.0, 50.0, 250.0, 350.0),
+    ("fast", "movie", False, False): (2.0, 4.0, 15.0, 25.0),
+    ("fast", "movie", False, True): (3.0, 5.0, 18.0, 30.0),
+    ("fast", "episode", False, False): (0.3, 0.5, 3.0, 5.5),
+    ("fast", "season", False, False): (3.0, 6.0, 30.0, 50.0),
+    ("small", "movie", False, False): (1.2, 2.5, 8.0, 12.0),
+    ("small", "movie", False, True): (1.8, 3.5, 10.0, 15.0),
+    ("small", "episode", False, False): (0.15, 0.3, 1.5, 2.5),
+    ("small", "season", False, False): (1.5, 3.0, 12.0, 20.0),
 }
 
-_STARVED_4K_THRESHOLDS: dict[str, float] = {
-    "movie": 7.0,
-    "episode": 1.0,
-    "season": 10.0,
-}
+
+def resolve_priority(priority: str | None = None, remux: bool = False) -> str:
+    """Resolve the active scoring profile, keeping remux=True as shorthand."""
+    if priority is not None:
+        if priority not in PRIORITY_PROFILES:
+            raise ValueError(f"Unknown priority: {priority}")
+        return priority
+    return "remux" if remux else DEFAULT_PRIORITY
 
 
 def detect_media_kind(title: str, query: str = "") -> str:
@@ -203,6 +228,7 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
         edition = "EXT"
     else:
         edition = ""
+    remastered = bool(_REMASTERED_RE.search(stripped))
     media_kind = detect_media_kind(title, query=query)
 
     return ReleaseTraits(
@@ -215,23 +241,32 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
         dts_only=dts_only,
         source=source,
         edition=edition,
+        remastered=remastered,
         media_kind=media_kind,
         is_junk=is_junk,
     )
 
 
 def score_size_gib(
-    size_gib: float, media_kind: str, remux: bool, extended: bool = False
+    size_gib: float,
+    media_kind: str,
+    remux: bool = False,
+    extended: bool = False,
+    *,
+    priority: str | None = None,
+    resolution: str = "",
 ) -> float:
-    """Score a torrent size in GiB against the target curve for media_kind and profile."""
+    """Score a torrent size in GiB against the curve for profile, media_kind, resolution, and edition."""
     if size_gib <= 0:
         return 0.0
-    if extended and media_kind == "movie":
-        low, min_ideal, max_ideal, high = (
-            (25.0, 40.0, 145.0, 175.0) if remux else (6.0, 10.0, 26.0, 38.0)
-        )
-    else:
-        low, min_ideal, max_ideal, high = _SIZE_CURVES[(media_kind, remux)]
+    mode = resolve_priority(priority, remux)
+    is_4k = mode == "quality" and resolution == "2160p"
+    is_ext = extended and media_kind == "movie"
+    curve = _SIZE_CURVES.get((mode, media_kind, is_4k, is_ext))
+    if curve is None:
+        curve = _SIZE_CURVES[(mode, media_kind, is_4k, False)]
+    low, min_ideal, max_ideal, high = curve
+
     if min_ideal <= size_gib <= max_ideal:
         return 35.0
     if low <= size_gib < min_ideal:
@@ -247,33 +282,60 @@ def score_size_gib(
 
 
 def score_search_result(
-    result: SearchResult, query: str = "", remux: bool = False
+    result: SearchResult,
+    query: str = "",
+    remux: bool = False,
+    *,
+    priority: str | None = None,
 ) -> float:
     """Compute a composite quality score tailored for LG C5 OLED + WiiM Amp Pro."""
     if result.seeders <= 0 or not result.download_url:
         return -1000.0
 
+    mode = resolve_priority(priority, remux)
     traits = parse_release_traits(result.file_name, query=query)
     size_gib = max(0.0, float(result.file_size or 0) / _GIB)
     score = -500.0 if traits.is_junk else 0.0
     score += score_size_gib(
-        size_gib, traits.media_kind, remux=remux, extended=bool(traits.edition)
+        size_gib,
+        traits.media_kind,
+        extended=bool(traits.edition),
+        priority=mode,
+        resolution=traits.resolution,
     )
     if traits.edition:
         score += 12.0
+    if traits.remastered:
+        score += 6.0
 
-    score += {
-        "2160p": 28.0,
-        "1080p": 20.0,
-        "720p": -10.0,
-        "480p": -30.0,
-    }.get(traits.resolution, 0.0)
+    if mode == "fast":
+        res_weights = {"2160p": 22.0, "1080p": 22.0, "720p": -6.0, "480p": -25.0}
+    elif mode == "small":
+        res_weights = {"1080p": 24.0, "2160p": 16.0, "720p": 2.0, "480p": -25.0}
+    else:
+        res_weights = {"2160p": 28.0, "1080p": 20.0, "720p": -10.0, "480p": -30.0}
+    score += res_weights.get(traits.resolution, 0.0)
 
-    if traits.resolution == "2160p" and size_gib > 0:
-        if traits.media_kind == "movie" and size_gib < 4.5:
-            score -= 35.0
-        elif size_gib < _STARVED_4K_THRESHOLDS[traits.media_kind]:
-            score -= 24.0
+    if traits.resolution == "2160p":
+        if size_gib > 0:
+            if (
+                (traits.media_kind == "movie" and size_gib < 6.0)
+                or (traits.media_kind == "episode" and size_gib < 1.0)
+                or (traits.media_kind == "season" and size_gib < 10.0)
+            ):
+                score -= 35.0
+            elif mode in {"quality", "remux"}:
+                movie_thresh = 15.0 if traits.edition else 12.0
+                if (
+                    (traits.media_kind == "movie" and size_gib < movie_thresh)
+                    or (traits.media_kind == "episode" and size_gib < 1.8)
+                    or (traits.media_kind == "season" and size_gib < 15.0)
+                ):
+                    score -= 14.0
+            elif traits.media_kind == "movie" and size_gib < 8.0:
+                score -= 14.0
+        if not traits.hdr:
+            score -= 10.0
 
     score += {
         "DV+HDR": 18.0,
@@ -283,24 +345,53 @@ def score_search_result(
         "HLG": 10.0,
     }.get(traits.hdr, 0.0)
 
-    score += {
-        "10b": 12.0,
-        "10b*": 10.0,
-        "8b": -8.0,
-    }.get(traits.bit_depth, 0.0)
+    if mode == "small":
+        bit_weights = {"10b": 14.0, "10b*": 11.0, "8b": -8.0}
+    else:
+        bit_weights = {"10b": 12.0, "10b*": 10.0, "8b": -8.0}
+    score += bit_weights.get(traits.bit_depth, 0.0)
 
-    if traits.video_codec == "x265":
-        score += 12.0
-    elif traits.video_codec == "AV1":
-        score += 8.0
-    elif traits.video_codec == "x264" and not remux:
-        score -= 4.0
+    if mode == "small":
+        if traits.video_codec in {"x265", "AV1"}:
+            score += 18.0
+        elif traits.video_codec == "x264":
+            score -= 8.0
+    elif mode == "remux":
+        if traits.video_codec == "x265":
+            score += 12.0
+        elif traits.video_codec == "AV1":
+            score += 8.0
+    else:
+        if traits.video_codec == "x265":
+            score += 12.0
+        elif traits.video_codec == "AV1":
+            score += 10.0
+        elif traits.video_codec == "x264":
+            score -= 4.0
 
-    if remux:
+    if mode == "remux":
         score += {"REMUX": 45.0, "BluRay": 15.0, "WEB-DL": 5.0}.get(traits.source, 0.0)
+    elif mode == "fast":
+        score += {
+            "REMUX": -35.0,
+            "BluRay": 9.0,
+            "WEB-DL": 9.0,
+            "WEBRip": 5.0,
+            "BDRip": 5.0,
+            "HDTV": -2.0,
+        }.get(traits.source, 0.0)
+    elif mode == "small":
+        score += {
+            "REMUX": -45.0,
+            "BluRay": 8.0,
+            "WEB-DL": 8.0,
+            "WEBRip": 5.0,
+            "BDRip": 5.0,
+            "HDTV": -2.0,
+        }.get(traits.source, 0.0)
     else:
         score += {
-            "REMUX": -25.0,
+            "REMUX": -20.0,
             "BluRay": 10.0,
             "WEB-DL": 9.0,
             "WEBRip": 4.0,
@@ -310,7 +401,7 @@ def score_search_result(
 
     if traits.dts_only:
         score -= 35.0
-    elif remux:
+    elif mode == "remux":
         if traits.audio_codec in {"TrueHD", "FLAC", "PCM"}:
             score += 12.0
         elif traits.audio_codec in {"EAC3", "AC3", "AAC"}:
@@ -323,18 +414,43 @@ def score_search_result(
         elif traits.audio_codec == "TrueHD":
             score += 2.0
 
-    score += min(26.0, math.log10(result.seeders + 1) * 11.0)
-    if result.seeders < 5:
-        score -= 15.0
-    elif result.seeders < 10:
-        score -= 6.0
+    if mode == "fast":
+        score += min(45.0, math.log10(result.seeders + 1) * 15.0)
+        if result.seeders < 10:
+            score -= 25.0
+        elif result.seeders < 25:
+            score -= 10.0
+    elif mode == "remux":
+        score += min(14.0, math.log10(result.seeders + 1) * 8.5)
+        if result.seeders < 3:
+            score -= 15.0
+        elif result.seeders < 8:
+            score -= 6.0
+    elif mode == "small":
+        score += min(16.0, math.log10(result.seeders + 1) * 9.0)
+        if result.seeders < 5:
+            score -= 15.0
+        elif result.seeders < 10:
+            score -= 6.0
+    else:
+        score += min(14.0, math.log10(result.seeders + 1) * 8.5)
+        if result.seeders < 5:
+            score -= 15.0
+        elif result.seeders < 10:
+            score -= 6.0
     return score
 
 
 def rank_recommendations(
-    results: list[SearchResult], query: str = "", remux: bool = False
+    results: list[SearchResult],
+    query: str = "",
+    remux: bool = False,
+    *,
+    priority: str | None = None,
+    top_n: int = TOP_RECOMMENDATIONS,
 ) -> tuple[dict[SearchResult, int], list[SearchResult]]:
-    """Return top-3 recommendation badges and eligible candidates ordered best-first."""
+    """Return top-N recommendation badges and eligible candidates ordered best-first."""
+    mode = resolve_priority(priority, remux)
     eligible = [
         item
         for item in results
@@ -345,11 +461,13 @@ def rank_recommendations(
     ordered = sorted(
         eligible,
         key=lambda item: (
-            score_search_result(item, query=query, remux=remux),
+            score_search_result(item, query=query, priority=mode),
             item.seeders,
         ),
         reverse=True,
     )
+    if top_n <= 0:
+        return {}, ordered
     ranks: dict[SearchResult, int] = {}
     rank = 1
     for item in ordered:
@@ -357,6 +475,6 @@ def rank_recommendations(
             continue
         ranks[item] = rank
         rank += 1
-        if rank > 3:
+        if rank > top_n:
             break
     return ranks, ordered

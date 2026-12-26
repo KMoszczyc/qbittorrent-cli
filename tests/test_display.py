@@ -9,6 +9,7 @@ import pytest
 
 from qbit_cli.display import (
     format_live_frame,
+    partition_search_results,
     print_search_table,
     print_torrents_table,
     select_shown_results,
@@ -114,33 +115,35 @@ def test_select_shown_results_keeps_top_recs_visible(
     recs = [
         SearchResult(
             f"Movie.2001.2160p.DV.HDR.x265.EAC3.{i}.mkv",
-            int(15 * GIB),
+            int(22 * GIB),
             60 - i * 10,
             5,
             f"magnet:?xt=rec{i}",
             "",
         )
-        for i in range(3)
+        for i in range(5)
     ]
     extra = [
         SearchResult("Movie.2001.720p.mkv", int(2 * GIB), 10, 1, "magnet:?xt=e1", ""),
         SearchResult("Movie.2001.480p.mkv", int(1 * GIB), 5, 1, "magnet:?xt=e2", ""),
     ]
     all_results = high_seed_rips + recs + extra
-    ranks = {recs[0]: 1, recs[1]: 2, recs[2]: 3}
+    ranks = {rec: idx for idx, rec in enumerate(recs, 1)}
 
     shown = select_shown_results(all_results, limit, ranks)
     assert len(shown) == expected_len
     if limit == 20:
-        for rec in recs:
-            assert rec in shown
-        assert [r.seeders for r in shown] == sorted(
-            (r.seeders for r in shown), reverse=True
+        assert shown[:5] == recs
+        others = shown[5:]
+        assert all(r not in recs for r in others)
+        assert [r.seeders for r in others] == sorted(
+            (r.seeders for r in others), reverse=True
         )
 
 
+@pytest.mark.parametrize("term_width", [130, 70])
 def test_print_search_table_shows_off_page_recommendations(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], term_width: int
 ) -> None:
     high_seed_rips = [
         SearchResult(
@@ -156,24 +159,59 @@ def test_print_search_table_shows_off_page_recommendations(
     recs = [
         SearchResult(
             f"LOTR.2001.2160p.DV.HDR.x265.EAC3.{i}.mkv",
-            int(14.7 * GIB),
-            60 - i * 10,
+            int(22.0 * GIB),
+            60 - i * 5,
             5,
             f"magnet:?xt=rec{i}",
             "",
         )
-        for i in range(3)
+        for i in range(5)
     ]
     all_results = high_seed_rips + recs
-    shown = print_search_table(all_results, limit=20, query="lotr", term_width=130)
+    shown = print_search_table(
+        all_results, limit=20, query="lotr", term_width=term_width
+    )
     assert len(shown) == 20
-    assert [r.seeders for r in shown] == sorted(
-        (r.seeders for r in shown), reverse=True
+    assert shown[:5] == recs
+    assert [r.seeders for r in shown[5:]] == sorted(
+        (r.seeders for r in shown[5:]), reverse=True
     )
     out = capsys.readouterr().out
-    assert "★1" in out
-    assert "★2" in out
-    assert "★3" in out
+    for i in range(1, 6):
+        assert f"★{i}" in out
+    assert out.count("-" * 40) >= 2
+
+
+@pytest.mark.parametrize(
+    ("include_seeded", "expected_total"),
+    [
+        (True, 2),
+        (False, 2),
+    ],
+)
+def test_partition_search_results_zero_seeder_handling(
+    include_seeded: bool, expected_total: int
+) -> None:
+    dead = [
+        SearchResult(f"Dead.{i}.mkv", int(5 * GIB), 0, 0, f"magnet:?xt=d{i}", "")
+        for i in range(2)
+    ]
+    if include_seeded:
+        seeded = [
+            SearchResult(
+                f"Live.{i}.mkv", int(10 * GIB), 10 - i, 1, f"magnet:?xt=l{i}", ""
+            )
+            for i in range(2)
+        ]
+        results = seeded + dead
+        ranks = {seeded[1]: 1}
+        pinned, others = partition_search_results(results, limit=10, ranks=ranks)
+        assert pinned == [seeded[1]]
+        assert others == [seeded[0]]
+    else:
+        pinned, others = partition_search_results(dead, limit=10, ranks={})
+        assert pinned == []
+        assert len(others) == expected_total
 
 
 def test_print_torrents_table(capsys: pytest.CaptureFixture[str]) -> None:

@@ -13,6 +13,12 @@ from qbit_cli.models import ProbeResult, SearchResult, TorrentInfo
 from qbit_cli.utils import extract_search_id, find_new_hashes
 
 
+DEFAULT_SEARCH_TIMEOUT = 4.0
+SEARCH_MIN_WAIT = 2.0
+SEARCH_PLATEAU_WINDOW = 1.0
+SEARCH_RESULTS_LIMIT = 500
+
+
 class QBitClient:
     """Thin stdlib client for qBittorrent WebUI API v2."""
 
@@ -55,14 +61,22 @@ class QBitClient:
         return self._request("POST", f"{self.base_url}{path}", data=body)
 
     def search_torrents(
-        self, query: str, poll_interval: float = 0.5
+        self,
+        query: str,
+        poll_interval: float = 0.2,
+        max_wait: float = DEFAULT_SEARCH_TIMEOUT,
+        min_wait: float = SEARCH_MIN_WAIT,
+        plateau_window: float = SEARCH_PLATEAU_WINDOW,
     ) -> list[SearchResult]:
-        """Run a qBittorrent search job, poll until finished, and clean up."""
+        """Run a qBittorrent search job, stop early on result plateau or max_wait, and clean up."""
         start_raw = self.api_post(
             "/api/v2/search/start",
             {"pattern": query, "plugins": "all", "category": "all"},
         )
         search_id = extract_search_id(start_raw)
+        start_ts = time.monotonic()
+        last_growth_ts = start_ts
+        last_total = 0
         try:
             while True:
                 time.sleep(poll_interval)
@@ -71,10 +85,26 @@ class QBitClient:
                 )
                 if not status_list or status_list[0].get("status") != "Running":
                     break
+                if max_wait > 0:
+                    now = time.monotonic()
+                    elapsed = now - start_ts
+                    total = int(status_list[0].get("total") or 0)
+                    if total > last_total:
+                        last_total = total
+                        last_growth_ts = now
+                    effective_min_wait = min(min_wait, max_wait)
+                    if elapsed >= max_wait:
+                        break
+                    if (
+                        elapsed >= effective_min_wait
+                        and total > 0
+                        and (now - last_growth_ts) >= plateau_window
+                    ):
+                        break
             results_data = json.loads(
                 self.api_get(
                     "/api/v2/search/results",
-                    {"id": search_id, "limit": 200, "offset": 0},
+                    {"id": search_id, "limit": SEARCH_RESULTS_LIMIT, "offset": 0},
                 )
             )
             return [SearchResult.from_api(r) for r in results_data.get("results", [])]

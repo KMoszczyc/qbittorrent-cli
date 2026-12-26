@@ -60,8 +60,8 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
     responses = [
         json.dumps({"id": 7}),
-        json.dumps([{"status": "Running"}]),
-        json.dumps([{"status": "Stopped"}]),
+        json.dumps([{"status": "Running", "total": 1}]),
+        json.dumps([{"status": "Stopped", "total": 1}]),
         json.dumps(
             {
                 "results": [
@@ -88,6 +88,7 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
     assert results[0].pub_date == 1735689600
     assert results[0].engine_name == "ubuntu_plugin"
     urls = [item[1] for item in recorded]
+    assert "limit=500" in urls[3]
     assert urls[-2].endswith("/api/v2/search/stop")
     assert urls[-1].endswith("/api/v2/search/delete")
 
@@ -264,3 +265,56 @@ def test_verify_added_torrent_meta_timeout_deletes_dead_entry(
     assert "No metadata" in probe.reason
     assert recorded[-1][1].endswith("/api/v2/torrents/delete")
     assert b"hashes=dead1" in recorded[-1][2]
+
+
+@pytest.mark.parametrize(
+    ("max_wait", "statuses", "expected_status_polls"),
+    [
+        (
+            4.0,
+            [{"status": "Running", "total": 10}] * 20,
+            4,
+        ),
+        (
+            4.0,
+            [{"status": "Running", "total": i + 1} for i in range(30)],
+            8,
+        ),
+        (
+            0.0,
+            [{"status": "Running", "total": 5}] * 11
+            + [{"status": "Stopped", "total": 5}],
+            12,
+        ),
+    ],
+)
+def test_search_torrents_early_stop_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    max_wait: float,
+    statuses: list[dict],
+    expected_status_polls: int,
+) -> None:
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    monkeypatch.setattr("qbit_cli.client.time.sleep", fake_sleep)
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: clock["now"])
+
+    responses = [json.dumps({"id": 9})]
+    responses.extend(json.dumps([item]) for item in statuses[:expected_status_polls])
+    responses.extend([json.dumps({"results": []}), "", ""])
+    client, recorded = _make_client(responses)
+
+    client.search_torrents(
+        "dune",
+        poll_interval=0.5,
+        max_wait=max_wait,
+        min_wait=2.0,
+        plateau_window=1.0,
+    )
+    status_calls = [item[1] for item in recorded if "/api/v2/search/status" in item[1]]
+    assert len(status_calls) == expected_status_polls
+    assert recorded[-2][1].endswith("/api/v2/search/stop")
+    assert recorded[-1][1].endswith("/api/v2/search/delete")

@@ -32,10 +32,12 @@ source ~/.bashrc
 ## Arguments
 
 * `query` — Search string (one or more words, e.g. `dune 2024`) or a direct `magnet:` / `http(s)://` torrent link.
-* `-A`, `--auto` — Automatically pick, queue, and verify the best torrent (tries up to top 3 candidates; infers `Series` vs `Movies` when `-d` is omitted; falls back to the interactive table on a TTY if all 3 fail).
-* `-R`, `--remux` — Switch quality scoring to high-bitrate `REMUX` releases (`40–100 GB` movie target, rewards `TrueHD`/`FLAC`/`PCM`).
-* `-s`, `--sort {seeders,name,size,best}` — Sort search results by `seeders`, `name`, `size`, or algorithm score `best` (default: `seeders`).
-* `-n`, `--limit N` — Maximum rows to display (default: `20` for search, unlimited for `--list`).
+* `-A`, `--auto` — Automatically pick, queue, and verify the best torrent (tries up to top 5 candidates; infers `Series` vs `Movies` when `-d` is omitted; falls back to the interactive table on a TTY if all 5 fail).
+* `-p`, `--priority {quality,remux,fast,small}` — Scoring priority profile: `quality` (default), `remux`, `fast`, or `small`.
+* `-R`, `--remux` — Shorthand for `--priority remux` (40–100 GB lossless movie target, rewards `TrueHD`/`FLAC`/`PCM`).
+* `--timeout SECONDS` — Max search wait in seconds before early cutoff (default: `4`; `0` waits for all tracker plugins).
+* `-s`, `--sort {seeders,name,size,best}` — Sort the remaining search results below the pinned top 5 by `seeders`, `name`, `size`, or algorithm score `best` (default: `seeders`).
+* `-n`, `--limit N` — Maximum rows to display (default: `35` for search — `★1`–`★5` pinned plus up to 30 seeded alternatives; unlimited for `--list`).
 * `-a`, `--add [URL]` — Add a `magnet:` or `http(s)://` torrent URL directly (prompts you to paste if `URL` is omitted, avoiding shell quoting issues with `&`).
 * `-d`, `--dest DEST` — Destination key or label (e.g. `1` or `Movies`) to skip the destination prompt.
 * `-l`, `--list` — List torrents in qBittorrent (completed torrents by default, sorted newest-completed first).
@@ -44,11 +46,39 @@ source ~/.bashrc
 * `--no-watch` — Queue a torrent from search without opening the live progress view.
 * `-h`, `--help` — Show help message and exit.
 
-## Search Scoring & Display
+## How Scoring Works
 
-* **Columns**: `Rec` (`★1`–`★3` top recommendations), `Name`, `Tags`, `Size`, `Seeds`, and `Year` (tracker upload year from qBittorrent `pubDate`, or `-` if unavailable).
-* **Tags**: Compact summary of resolution, source, edition (`EXT`/`DC` for Extended / Director's Cut), HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
-* **Scoring**: Optimized for everyday `10–20 GB` movies (auto-scaled for TV episodes/seasons, and widened for `EXT`/`DC` movies), preferring `2160p` HDR/DV `x265` 10-bit when bitrate is healthy, favoring Extended / Director's Cut editions over theatrical cuts of comparable quality, penalizing bitrate-starved 4K rips and DTS-only releases, and hard-skipping `CAM`/`TS`/`SCR`/`3D` and 0-seeder results in `--auto`.
+Searches poll qBittorrent every `0.2s` and stop early once results plateau for `1.0s` (after at least `2.0s`) or hit `--timeout` (default `4s`, `0` waits for every plugin), fetching up to `500` results.
+
+### Table Layout & Tags
+* **Pinned Top 5**: The top 5 non-junk, seeded releases (`★1`–`★5`) are always pinned at rows `1–5`, followed by a separator line, then up to `30` remaining `>0`-seeder releases sorted by `--sort` (0-seeder rows are hidden unless *every* result has 0 seeders).
+* **Tags**: Compact summary of resolution, source, edition (`EXT`/`DC` for Extended / Director's Cut), `RM` for Remastered/Restored, HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
+
+### Priority Profiles (`Quality > Size > Speed` by default)
+
+| Profile | Movie Target (`EXT`/`DC`) | Episode Target | Season Target | Focus & Seeder Cap |
+| :--- | :--- | :--- | :--- | :--- |
+| `quality` *(default)* | 4K: `18–35 GiB` (`22–48 GiB`)<br>1080p: `9–18 GiB` (`11–24 GiB`) | 4K: `2.5–8 GiB`<br>1080p: `1–4 GiB` | 4K: `22–80 GiB`<br>1080p: `10–40 GiB` | Resolution-aware quality; seed cap `+14` (flattens past ~43 seeds) |
+| `remux` (`-R`) | `40–100 GiB` (`45–150 GiB`) | `6–20 GiB` | `50–250 GiB` | Lossless `REMUX` (`+45`) & `TrueHD`/`FLAC`/`PCM` (`+12`); seed cap `+14` |
+| `fast` | `4–15 GiB` (`5–18 GiB`) | `0.5–3 GiB` | `6–30 GiB` | Download speed first; `4K` tied with `1080p`; seed cap `+45` |
+| `small` | `2.5–8 GiB` (`3.5–10 GiB`) | `0.3–1.5 GiB` | `3–12 GiB` | Compact `1080p` `x265`/`AV1` `10b`; seed cap `+16` |
+
+### Key Point Weights
+* **Size curve**: up to `+35` inside target range (ramps down smoothly outside it; `-15` below minimum, down to `-25` far above max).
+* **Resolution**: `quality`/`remux` `4K +28`, `1080p +20`, `720p -10`, `480p -30` (`fast`: `4K`/`1080p +22`; `small`: `1080p +24`, `4K +16`).
+* **HDR / Dolby Vision**: `DV+HDR +18`, `HDR10+`/`DV`/`HDR +15`, `HLG +10`.
+* **Edition & Remaster**: `EXT`/`DC +12`, `RM` (Remastered/Restored) `+6`.
+* **Bit depth & Codec**: `10b +12` (`10b* +10`, `8b -8`), `x265 +12`, `AV1 +10` (`+18` each in `small`), `x264 -4` (`-8` in `small`).
+* **Source**: `BluRay +10` / `WEB-DL +9` (`REMUX -20` in `quality`, `+45` in `remux`).
+* **Audio**: `EAC3`/`AC3`/`FLAC`/`PCM +6`, `AAC +4`, `TrueHD +2` (`+12` in `remux`); **`DTS-only -35`** in all profiles.
+* **Starved & SDR 4K penalties**: `-35` for severely starved 4K (`<6 GiB` movie), `-14` for moderately starved 4K (`<12 GiB` movie / `<15 GiB` `EXT`/`DC` in `quality`/`remux`), and `-10` for SDR-only 4K.
+* **Hard filters**: `CAM`/`TS`/`SCR`/`3D` junk (`-500`) and 0-seeder results (`-1000`) are excluded from `★1`–`★5` and `--auto`.
+
+### Practical Notes
+* **When 1080p beats 4K**: Bitrate-starved 4K (`<12 GiB` movie, `<15 GiB` for 3h+ epics) or 8-bit/SDR 4K often shows near-black macroblocking or waxy denoising on OLED. A clean `10–18 GiB` 1080p BluRay preserves grain and upscales cleanly.
+* **20–35 GB 4K 10-bit x265 vs Remux**: On clean digital films, a `20–35 GiB` `x265` encode is ~95–98% transparent to a `50–80 GiB` Remux and often ships native DV Profile 8.1 (whereas TV Plex apps drop raw Remux DV Profile 7 to HDR10). With stereo/2.1 amps (like WiiM Amp Pro), lossless 7.1 `TrueHD` adds gigabytes without audible benefit; Remux mainly pays off for heavy 35mm film grain or dark shadow gradients.
+
+### Dead-Torrent Check & Layout
 * **Dead-torrent check**: After queuing, verifies metadata and live swarm seeds (exiting immediately once healthy, ~0.5–2s typical). Dead entries are deleted automatically (pre-existing torrents are never deleted) so `--auto` advances to the next candidate and manual picks re-prompt.
 * **Responsive Termux layout**: Terminals narrower than `100` columns switch to a 2-line stacked layout with untruncated release names.
 
@@ -60,9 +90,11 @@ qbit dune part two 2160p
 qbit -s best dune part two
 qbit -s size -n 10 breaking bad s01
 
-# Auto-pick, queue, and verify the best everyday release (or --remux for 40-100 GB)
+# Auto-pick, queue, and verify using priority profiles (or --remux shorthand)
 qbit -A dune part two
 qbit -A -R blade runner 2049
+qbit -p fast dune part two
+qbit -p small --timeout 0 obscure film 1979
 qbit -A severance s02e01 --no-watch
 
 # Queue without live progress

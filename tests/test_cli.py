@@ -29,12 +29,22 @@ DESTINATIONS = {
                 "no_watch": False,
                 "auto": False,
                 "remux": False,
+                "priority": None,
+                "timeout": 4.0,
                 "sort": "seeders",
             },
         ),
         (
             ["-A", "-R", "-s", "best", "dune"],
             {"auto": True, "remux": True, "sort": "best", "query": ["dune"]},
+        ),
+        (
+            ["-p", "fast", "--timeout", "0", "dune"],
+            {"priority": "fast", "timeout": 0.0, "query": ["dune"]},
+        ),
+        (
+            ["--priority", "small", "dune"],
+            {"priority": "small", "query": ["dune"]},
         ),
         (["-l"], {"query": [], "list": True, "filter": "completed", "limit": None}),
         (
@@ -54,6 +64,11 @@ def test_build_parser(argv: list[str], expected: dict) -> None:
     args = cli.build_parser().parse_args(argv)
     for key, val in expected.items():
         assert getattr(args, key) == val
+
+
+def test_cli_default_limits() -> None:
+    assert cli.DEFAULT_SEARCH_LIMIT == 35
+    assert cli.AUTO_MAX_ATTEMPTS == 5
 
 
 @pytest.mark.parametrize(

@@ -190,17 +190,40 @@ def test_sort_search_results(sort_by: str, expected_names: list[str]) -> None:
     assert [r.file_name for r in sorted_items] == expected_names
 
 
-def test_sort_search_results_best() -> None:
+@pytest.mark.parametrize(
+    ("priority", "expected_url"),
+    [
+        ("quality", "magnet:?xt=quality"),
+        ("fast", "magnet:?xt=fast"),
+    ],
+)
+def test_sort_search_results_best(priority: str, expected_url: str) -> None:
     high_seeds_cam = SearchResult(
-        "Movie.2025.HDCAM", int(2 * GIB), 500, 10, "magnet:?xt=1", ""
+        "Movie.2025.HDCAM", int(2 * GIB), 500, 10, "magnet:?xt=cam", ""
     )
     quality_4k = SearchResult(
-        "Movie.2025.2160p.DV.HDR.x265.EAC3", int(15 * GIB), 25, 2, "magnet:?xt=2", ""
+        "Movie.2025.2160p.DV.HDR.x265.EAC3",
+        int(22 * GIB),
+        25,
+        2,
+        "magnet:?xt=quality",
+        "",
+    )
+    fast_1080 = SearchResult(
+        "Movie.2025.1080p.WEB-DL.x265.EAC3",
+        int(8 * GIB),
+        800,
+        20,
+        "magnet:?xt=fast",
+        "",
     )
     sorted_items = sort_search_results(
-        [high_seeds_cam, quality_4k], "best", query="movie 2025"
+        [high_seeds_cam, fast_1080, quality_4k],
+        "best",
+        query="movie 2025",
+        priority=priority,
     )
-    assert sorted_items[0] == quality_4k
+    assert sorted_items[0].file_url == expected_url
 
 
 def test_sort_torrents_newest_completed_first() -> None:

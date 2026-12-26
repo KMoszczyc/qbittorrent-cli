@@ -7,10 +7,19 @@ import json
 import sys
 import urllib.error
 
-from qbit_cli.client import QBitClient
+from qbit_cli.client import DEFAULT_SEARCH_TIMEOUT, QBitClient
 from qbit_cli.display import print_search_table, print_torrents_table, watch_torrents
-from qbit_cli.models import Destination, ProbeResult, SearchResult
-from qbit_cli.scoring import parse_release_traits, rank_recommendations
+from qbit_cli.models import (
+    PRIORITY_PROFILES,
+    Destination,
+    ProbeResult,
+    SearchResult,
+)
+from qbit_cli.scoring import (
+    parse_release_traits,
+    rank_recommendations,
+    resolve_priority,
+)
 from qbit_cli.utils import (
     extract_btih,
     fmt_size,
@@ -23,8 +32,8 @@ from qbit_cli.utils import (
     sort_torrents,
 )
 
-DEFAULT_SEARCH_LIMIT = 20
-AUTO_MAX_ATTEMPTS = 3
+DEFAULT_SEARCH_LIMIT = 35
+AUTO_MAX_ATTEMPTS = 5
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,17 +61,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Automatically pick, queue, and verify the best torrent candidate",
     )
     parser.add_argument(
+        "-p",
+        "--priority",
+        choices=list(PRIORITY_PROFILES),
+        default=None,
+        help="Scoring profile: quality (default), remux, fast, or small",
+    )
+    parser.add_argument(
         "-R",
         "--remux",
         action="store_true",
-        help="Prefer high-bitrate REMUX releases (40-100 GB movie target)",
+        help="Shorthand for --priority remux (40-100 GB lossless remuxes)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_SEARCH_TIMEOUT,
+        metavar="SECONDS",
+        help=(
+            f"Max search wait in seconds before early cutoff "
+            f"(default: {DEFAULT_SEARCH_TIMEOUT:g}, 0 = wait for all trackers)"
+        ),
     )
     parser.add_argument(
         "-n",
         "--limit",
         type=int,
         default=None,
-        help="Max rows to display (default: 20 for search, unlimited for --list)",
+        help="Max rows to display (default: 35 for search, unlimited for --list)",
     )
     parser.add_argument(
         "-l",
@@ -276,16 +302,20 @@ def run_search(
     dest: Destination | None = None,
     auto: bool = False,
     remux: bool = False,
+    priority: str | None = None,
+    search_timeout: float = DEFAULT_SEARCH_TIMEOUT,
 ) -> int:
     """Search torrents, run auto-selection or interactive table, verify, and watch."""
-    mode = "remux" if remux else "everyday"
+    mode = resolve_priority(priority, remux)
     print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
-    raw_results = client.search_torrents(query)
+    raw_results = client.search_torrents(query, max_wait=search_timeout)
     if not raw_results:
         print("No results found.")
         return 0
 
-    rec_ranks, candidates = rank_recommendations(raw_results, query=query, remux=remux)
+    rec_ranks, candidates = rank_recommendations(
+        raw_results, query=query, priority=mode
+    )
     tried_ids: set[int] = set()
     if auto:
         exit_code, tried_ids = run_auto_selection(
@@ -303,10 +333,10 @@ def run_search(
 
     display_pool = [r for r in raw_results if id(r) not in tried_ids] or raw_results
     sorted_results = sort_search_results(
-        display_pool, sort_by, query=query, remux=remux
+        display_pool, sort_by, query=query, priority=mode
     )
     shown = print_search_table(
-        sorted_results, limit, query=query, remux=remux, rec_ranks=rec_ranks
+        sorted_results, limit, query=query, priority=mode, rec_ranks=rec_ranks
     )
 
     chosen_dest = dest
@@ -416,6 +446,8 @@ def main(
             dest=dest,
             auto=args.auto,
             remux=args.remux,
+            priority=args.priority,
+            search_timeout=args.timeout,
         )
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error connecting to qBittorrent at {base_url}: {exc}", file=sys.stderr)
