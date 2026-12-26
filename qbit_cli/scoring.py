@@ -77,7 +77,7 @@ _JUNK_RE = _tok(
     r"(?:dvd|bd)?scr(?:eener)?|workprint|hsbs|sbs|hou|3d|sample"
 )
 
-_REMASTERED_RE = _tok(r"(?:4k[ ._-]?)?remaster(?:ed)?|restored")
+_REMASTERED_RE = _tok(r"(?:4k[ ._-]?)?remaster(?:ed)?|rm4k|restored")
 
 _SIZE_CURVES: dict[tuple[str, str, bool, bool], tuple[float, float, float, float]] = {
     ("quality", "movie", False, False): (4.0, 9.0, 18.0, 28.0),

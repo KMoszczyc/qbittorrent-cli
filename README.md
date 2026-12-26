@@ -40,7 +40,7 @@ source ~/.bashrc
 * `-n`, `--limit N` — Maximum rows to display (default: `35` for search — `★1`–`★5` pinned plus up to 30 seeded alternatives; unlimited for `--list`).
 * `-a`, `--add [URL]` — Add a `magnet:` or `http(s)://` torrent URL directly (prompts you to paste if `URL` is omitted, avoiding shell quoting issues with `&`).
 * `-d`, `--dest DEST` — Destination key or label (e.g. `1` or `Movies`) to skip the destination prompt.
-* `-l`, `--list` — List torrents in qBittorrent (completed torrents by default, sorted newest-completed first).
+* `-l`, `--list` — List torrents in qBittorrent (completed torrents by default, sorted newest-completed first). Pass query words to filter by name (e.g. `qbit lord -l`, `qbit two towers -l --filter all`).
 * `--filter {completed,downloading,all}` — Filter used with `--list` (default: `completed`).
 * `-w`, `--watch` — Watch active downloads live in the terminal without starting a search.
 * `--no-watch` — Queue a torrent from search without opening the live progress view.
@@ -51,8 +51,9 @@ source ~/.bashrc
 Searches poll qBittorrent every `0.2s` and stop early once results plateau for `1.0s` (after at least `2.0s`) or hit `--timeout` (default `4s`, `0` waits for every plugin), fetching up to `500` results.
 
 ### Table Layout & Tags
-* **Pinned Top 5**: The top 5 non-junk, seeded releases (`★1`–`★5`) are always pinned at rows `1–5`, followed by a separator line, then up to `30` remaining `>0`-seeder releases sorted by `--sort` (0-seeder rows are hidden unless *every* result has 0 seeders).
-* **Tags**: Compact summary of resolution, source, edition (`EXT`/`DC` for Extended / Director's Cut), `RM` for Remastered/Restored, HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
+* **Columns**: `ID`, `Rec` (`★ 1`–`★ 5`), `Name`, `Tags`, `Size`, `Seeds`, and `Uploaded` (`YYYY-MM-DD` from qBittorrent's `pubDate`, or `-` if a tracker's search plugin does not report upload dates — update plugins via *Search → Search plugins… → Check for updates* in qBittorrent WebUI).
+* **Pinned Top 5**: The top 5 non-junk, seeded releases (`★ 1`–`★ 5`) are always pinned at rows `1–5`, followed by a separator line, then up to `30` remaining `>0`-seeder releases sorted by `--sort` (0-seeder rows are hidden unless *every* result has 0 seeders).
+* **Tags**: Compact summary of resolution, source, edition (`EXT`/`DC` for Extended / Director's Cut), `RM` for Remastered/`RM4K`/Restored, HDR/DV, bit depth (`10b` explicit, `10b*` inferred from HDR/DV/HLG or 4K BluRay/REMUX, `8b` explicit), video codec, and audio (`DTS!` flags DTS-only releases).
 
 ### Priority Profiles (`Quality > Size > Speed` by default)
 
@@ -110,8 +111,10 @@ qbit -a "https://example.com/file.torrent" -d Movies --no-watch
 # Watch currently downloading torrents
 qbit -w
 
-# List all downloaded (completed) torrents
+# List all downloaded (completed) torrents (optionally filter by name)
 qbit -l
+qbit lord -l
+qbit two towers -l --filter all
 qbit -l --filter all
 qbit -l --filter downloading -n 10
 ```

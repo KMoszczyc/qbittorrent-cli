@@ -66,10 +66,12 @@ def test_print_search_table_wide(capsys: pytest.CaptureFixture[str]) -> None:
     shown = print_search_table(results, limit=1, term_width=130)
     assert [r.file_name for r in shown] == ["Dune.2024.2160p.DV.HDR.x265.EAC3"]
     out = capsys.readouterr().out
+    assert "ID" in out
     assert "Rec" in out
     assert "Tags" in out
-    assert "Year" in out
-    assert "★1" in out
+    assert "Uploaded" in out
+    assert "★ 1" in out
+    assert "2025-01-01" in out
     assert "4K DV+HDR 10b* x265 EAC3" in out
     assert "Second.mkv" not in out
 
@@ -178,7 +180,7 @@ def test_print_search_table_shows_off_page_recommendations(
     )
     out = capsys.readouterr().out
     for i in range(1, 6):
-        assert f"★{i}" in out
+        assert f"★ {i}" in out
     assert out.count("-" * 40) >= 2
 
 
@@ -226,6 +228,7 @@ def test_print_torrents_table(capsys: pytest.CaptureFixture[str]) -> None:
     shown = print_torrents_table(torrents, limit=None)
     assert len(shown) == 2
     out = capsys.readouterr().out
+    assert "ID" in out
     assert "Done.mkv" in out
     assert "Active.mkv" in out
     assert "25.0%" in out

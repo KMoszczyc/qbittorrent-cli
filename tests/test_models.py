@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from qbit_cli.models import ReleaseTraits, SearchResult, TorrentInfo
+from qbit_cli.models import (
+    ReleaseTraits,
+    SearchResult,
+    TorrentInfo,
+    _parse_pub_date,
+)
 
 
 @pytest.mark.parametrize(
@@ -295,3 +300,28 @@ def test_torrent_info_swarm_properties(
 )
 def test_release_traits_format_tags(traits: ReleaseTraits, expected: str) -> None:
     assert traits.format_tags() == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_val", "expected"),
+    [
+        (1720000000, 1720000000),
+        (1720000000000, 1720000000),
+        ("1720000000.5", 1720000000),
+        ("2024-07-03T12:00:00Z", 1720008000),
+        ("Wed, 03 Jul 2024 12:00:00 +0000", 1720008000),
+        (-1, -1),
+        (0, -1),
+        ("", -1),
+        (None, -1),
+        (True, -1),
+        ("not-a-date", -1),
+    ],
+)
+def test_parse_pub_date_formats(raw_val: object, expected: int) -> None:
+    assert _parse_pub_date(raw_val) == expected
+
+
+def test_search_result_from_api_added_fallback() -> None:
+    item = SearchResult.from_api({"fileName": "Film.2024.mkv", "added": 1720000000})
+    assert item.pub_date == 1720000000

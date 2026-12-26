@@ -527,6 +527,7 @@ def test_resolve_priority_invalid_raises() -> None:
         ("Movie.2002.4K.REMASTER.2160p.HDR.x265", "", True, "RM"),
         ("Movie.2002.RESTORED.1080p.BluRay.x264", "", True, "RM"),
         ("Movie.2002.EXTENDED.REMASTERED.2160p.HDR.x265", "EXT", True, "EXT RM"),
+        ("Movie.2002.Extended.RM4K.1080p.BluRay.x265", "EXT", True, "EXT RM"),
         ("Movie.2002.1080p.BluRay.x265", "", False, ""),
     ],
 )

@@ -16,6 +16,8 @@ from qbit_cli.utils import (
     fmt_size,
     fmt_speed,
     fmt_timestamp,
+    filter_torrents_by_query,
+    fmt_upload_date,
     fmt_upload_year,
     infer_auto_destination,
     is_torrent_link,
@@ -144,6 +146,18 @@ def test_fmt_upload_year(pub_date: int, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("pub_date", "expected"),
+    [
+        (-1, "-"),
+        (0, "-"),
+        (1720000000, datetime.fromtimestamp(1720000000).strftime("%Y-%m-%d")),
+    ],
+)
+def test_fmt_upload_date(pub_date: int, expected: str) -> None:
+    assert fmt_upload_date(pub_date) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "width", "expected"),
     [
         ("hello", 10, "hello"),
@@ -231,6 +245,27 @@ def test_sort_torrents_newest_completed_first() -> None:
     t2 = _torrent("2", name="Newer", state="uploading", progress=1.0, completion_on=200)
     t3 = _torrent("3", name="Alpha", state="uploading", progress=1.0, completion_on=200)
     assert [t.hash for t in sort_torrents([t1, t2, t3])] == ["3", "2", "1"]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_hashes"),
+    [
+        ("", ["1", "2", "3"]),
+        ("lord", ["1", "2"]),
+        ("two towers", ["1"]),
+        ("LORD_OF", ["1", "2"]),
+        ("nonexistent", []),
+    ],
+)
+def test_filter_torrents_by_query(query: str, expected_hashes: list[str]) -> None:
+    torrents = [
+        _torrent("1", name="The.Lord.of.the.Rings.The.Two.Towers.2002.mkv"),
+        _torrent("2", name="The-Lord-of-the-Rings-Fellowship.mkv"),
+        _torrent("3", name="Dune.Part.Two.2024.mkv"),
+    ]
+    assert [
+        t.hash for t in filter_torrents_by_query(torrents, query)
+    ] == expected_hashes
 
 
 def test_find_new_hashes() -> None:

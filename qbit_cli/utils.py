@@ -75,6 +75,16 @@ def fmt_upload_year(pub_date: int) -> str:
     return datetime.fromtimestamp(pub_date).strftime("%Y")
 
 
+def fmt_upload_date(pub_date: int) -> str:
+    """Format a tracker pubDate Unix timestamp as YYYY-MM-DD, or '-' if unavailable."""
+    if pub_date <= 0:
+        return "-"
+    try:
+        return datetime.fromtimestamp(pub_date).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        return "-"
+
+
 def truncate(text: str, width: int) -> str:
     """Truncate text to at most width characters with a trailing ellipsis."""
     if width <= 0:
@@ -129,6 +139,18 @@ def sort_search_results(
 def sort_torrents(torrents: list[TorrentInfo]) -> list[TorrentInfo]:
     """Sort torrents newest-completed first, then alphabetically by name."""
     return sorted(torrents, key=lambda t: (-t.completion_on, t.name.lower()))
+
+
+def filter_torrents_by_query(
+    torrents: list[TorrentInfo], query: str
+) -> list[TorrentInfo]:
+    """Filter torrents whose name contains all whitespace/separator-split query tokens (case-insensitive)."""
+    tokens = [tok for tok in re.split(r"[\s._-]+", query.strip().lower()) if tok]
+    if not tokens:
+        return list(torrents)
+    return [
+        item for item in torrents if all(tok in item.name.lower() for tok in tokens)
+    ]
 
 
 def find_new_hashes(

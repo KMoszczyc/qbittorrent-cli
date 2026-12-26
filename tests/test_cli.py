@@ -112,6 +112,67 @@ def test_run_list_empty(capsys: pytest.CaptureFixture[str]) -> None:
     assert "No torrents found" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("query", "expected_present", "expected_absent"),
+    [
+        ("two towers", "The.Lord.of.the.Rings.The.Two.Towers.2002.mkv", "Dune.mkv"),
+        (
+            "matrix",
+            "No torrents found matching 'matrix' (filter=completed).",
+            "Dune.mkv",
+        ),
+    ],
+)
+def test_run_list_filters_by_query(
+    capsys: pytest.CaptureFixture[str],
+    query: str,
+    expected_present: str,
+    expected_absent: str,
+) -> None:
+    client = MagicMock()
+    client.get_torrents.return_value = [
+        TorrentInfo(
+            "h1",
+            "The.Lord.of.the.Rings.The.Two.Towers.2002.mkv",
+            1000,
+            1000,
+            1.0,
+            0,
+            0,
+            "uploading",
+            1.0,
+            1700000000,
+            "/movies",
+        ),
+        TorrentInfo(
+            "h2",
+            "Dune.mkv",
+            1000,
+            1000,
+            1.0,
+            0,
+            0,
+            "uploading",
+            1.0,
+            1700000100,
+            "/movies",
+        ),
+    ]
+    assert cli.run_list(client, "completed", limit=None, query=query) == 0
+    out = capsys.readouterr().out
+    assert expected_present in out
+    assert expected_absent not in out
+
+
+def test_main_list_passes_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_run_list = MagicMock(return_value=0)
+    monkeypatch.setattr(cli, "run_list", mock_run_list)
+    code = cli.main("http://127.0.0.1:8085", DESTINATIONS, argv=["lord", "-l"])
+    assert code == 0
+    mock_run_list.assert_called_once()
+    assert mock_run_list.call_args.kwargs == {"query": "lord"}
+
+
 def test_run_watch_skips_when_nothing_downloading(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

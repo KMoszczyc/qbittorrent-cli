@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import email.utils
 from dataclasses import dataclass
+from datetime import datetime
 
 PRIORITY_PROFILES: tuple[str, ...] = ("quality", "remux", "fast", "small")
 DEFAULT_PRIORITY = "quality"
@@ -46,6 +48,39 @@ class Destination:
     path: str
 
 
+def _parse_pub_date(raw_val: object) -> int:
+    """Normalize a raw tracker pubDate (Unix seconds/ms, float, ISO, or RFC-2822) to epoch seconds, or -1."""
+    if raw_val in (None, "", -1, "-1", 0, "0") or isinstance(raw_val, bool):
+        return -1
+    if isinstance(raw_val, (int, float)):
+        val = int(raw_val)
+        if val <= 0:
+            return -1
+        return val // 1000 if val > 10_000_000_000 else val
+    text = str(raw_val).strip()
+    if not text:
+        return -1
+    try:
+        val = int(float(text))
+        if val <= 0:
+            return -1
+        return val // 1000 if val > 10_000_000_000 else val
+    except ValueError:
+        pass
+    for parser in (datetime.fromisoformat, email.utils.parsedate_to_datetime):
+        try:
+            dt = parser(
+                text.replace("Z", "+00:00")
+                if parser is datetime.fromisoformat
+                else text
+            )
+            ts = int(dt.timestamp())
+            return ts if ts > 0 else -1
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+    return -1
+
+
 @dataclass(frozen=True)
 class SearchResult:
     """Normalized item from qBittorrent's search results endpoint."""
@@ -65,7 +100,9 @@ class SearchResult:
         raw_pub = raw.get("pubDate")
         if raw_pub is None:
             raw_pub = raw.get("pub_date")
-        pub_date = int(raw_pub) if raw_pub not in (None, "") else -1
+        if raw_pub is None:
+            raw_pub = raw.get("added")
+        pub_date = _parse_pub_date(raw_pub)
         return cls(
             file_name=str(raw.get("fileName") or "Unknown"),
             file_size=int(raw.get("fileSize") or 0),

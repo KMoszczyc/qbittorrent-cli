@@ -15,7 +15,7 @@ from qbit_cli.utils import (
     fmt_size,
     fmt_speed,
     fmt_timestamp,
-    fmt_upload_year,
+    fmt_upload_date,
     render_progress_bar,
     select_live_torrents,
     truncate,
@@ -108,38 +108,40 @@ def print_search_table(
         print("-" * sep_w)
         for idx, item in enumerate(shown, 1):
             rank = ranks.get(item)
-            rec_part = f" ★{rank}" if rank else ""
+            rec_part = f" ★ {rank}" if rank else ""
             traits = parse_release_traits(item.file_name, query=query)
             size = fmt_size(item.file_size)
-            year = fmt_upload_year(item.pub_date)
+            uploaded = fmt_upload_date(item.pub_date)
             tags = traits.format_tags()
             print(f"{idx:>2}.{rec_part} {item.file_name}")
-            print(f"    {size} | {item.seeders}▲ {item.leechers}▼ | {year} | {tags}")
+            print(
+                f"    {size} | {item.seeders}▲ {item.leechers}▼ | {uploaded} | {tags}"
+            )
             if idx == split_idx and others:
                 print("-" * sep_w)
         print()
         return shown
 
     tags_w = 28
-    name_w = max(30, min(72, width - 65))
-    line_w = 3 + 2 + 3 + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 4
+    name_w = max(27, min(70, width - 73))
+    line_w = 3 + 2 + 5 + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 10
     print(
-        f"\n{'#':>3}  {'Rec':>3}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
-        f"{'Size':>9}  {'Seeds':>6}  {'Year':>4}"
+        f"\n{'ID':>3}  {'Rec':<5}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
+        f"{'Size':>9}  {'Seeds':>6}  {'Uploaded':>10}"
     )
     print("-" * line_w)
     for idx, item in enumerate(shown, 1):
         rank = ranks.get(item)
-        rec = f"★{rank}" if rank else ""
+        rec = f"★ {rank}" if rank else ""
         name = truncate(item.file_name, name_w)
         tags = truncate(
             parse_release_traits(item.file_name, query=query).format_tags(), tags_w
         )
         size = fmt_size(item.file_size)
-        year = fmt_upload_year(item.pub_date)
+        uploaded = fmt_upload_date(item.pub_date)
         print(
-            f"{idx:>3}  {rec:>3}  {name:<{name_w}}  {tags:<{tags_w}}  "
-            f"{size:>9}  {item.seeders:>6}  {year:>4}"
+            f"{idx:>3}  {rec:<5}  {name:<{name_w}}  {tags:<{tags_w}}  "
+            f"{size:>9}  {item.seeders:>6}  {uploaded:>10}"
         )
         if idx == split_idx and others:
             print("-" * line_w)
@@ -155,7 +157,7 @@ def print_torrents_table(
     name_w = 48
     path_w = 24
     print(
-        f"\n{'#':>3}  {'Name':<{name_w}}  {'Size':>9}  {'State':<11}  "
+        f"\n{'ID':>3}  {'Name':<{name_w}}  {'Size':>9}  {'State':<11}  "
         f"{'Ratio':>5}  {'Completed':<16}  {'Save Path':<{path_w}}"
     )
     total_w = 3 + 2 + name_w + 2 + 9 + 2 + 11 + 2 + 5 + 2 + 16 + 2 + path_w

@@ -22,6 +22,7 @@ from qbit_cli.scoring import (
 )
 from qbit_cli.utils import (
     extract_btih,
+    filter_torrents_by_query,
     fmt_size,
     infer_auto_destination,
     is_torrent_link,
@@ -94,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-l",
         "--list",
         action="store_true",
-        help="Show downloaded torrents in qBittorrent",
+        help="Show torrents in qBittorrent (optionally filtered by query string, e.g. qbit lord -l)",
     )
     parser.add_argument(
         "--filter",
@@ -142,11 +143,22 @@ def prompt_destination(destinations: dict[str, Destination]) -> Destination | No
     return resolve_destination(destinations, choice)
 
 
-def run_list(client: QBitClient, filter_name: str, limit: int | None) -> int:
-    """Fetch and print torrents matching filter_name."""
-    torrents = sort_torrents(client.get_torrents(filter_name))
+def run_list(
+    client: QBitClient,
+    filter_name: str,
+    limit: int | None,
+    query: str = "",
+) -> int:
+    """Fetch and print torrents matching filter_name and optional search query."""
+    torrents = filter_torrents_by_query(client.get_torrents(filter_name), query)
+    torrents = sort_torrents(torrents)
     if not torrents:
-        print(f"No torrents found (filter={filter_name}).")
+        if query.strip():
+            print(
+                f"No torrents found matching '{query.strip()}' (filter={filter_name})."
+            )
+        else:
+            print(f"No torrents found (filter={filter_name}).")
         return 0
     print_torrents_table(torrents, limit=limit)
     return 0
@@ -403,7 +415,8 @@ def main(
 
     try:
         if args.list:
-            return run_list(client, args.filter, args.limit)
+            list_query = " ".join(args.query).strip()
+            return run_list(client, args.filter, args.limit, query=list_query)
         if args.add is not None:
             if args.add == "" and len(args.query) == 1:
                 raw_link = args.query[0]
