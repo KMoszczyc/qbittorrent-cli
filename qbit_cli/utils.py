@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
-from qbit_cli.models import Destination, SearchResult, TorrentInfo
+from qbit_cli.models import Destination, ProbeResult, SearchResult, TorrentInfo
 from qbit_cli.scoring import detect_media_kind, score_search_result
 
 ETA_INFINITY_THRESHOLD = 8640000
@@ -158,6 +158,58 @@ def find_new_hashes(
 ) -> set[str]:
     """Return torrent hashes present now that were not in before_hashes."""
     return {t.hash for t in current_torrents if t.hash and t.hash not in before_hashes}
+
+
+def find_torrent_by_hash(
+    torrents: list[TorrentInfo], expected_hash: str
+) -> TorrentInfo | None:
+    """Find a torrent matching expected_hash by primary hash or v1 infohash.
+
+    Args:
+        torrents: Current torrents from qBittorrent.
+        expected_hash: Expected lowercase/uppercase hex torrent hash.
+
+    Returns:
+        Matching TorrentInfo if present, otherwise None.
+    """
+    target = expected_hash.strip().lower()
+    if not target:
+        return None
+    for torrent in torrents:
+        if torrent.hash.lower() == target or torrent.infohash_v1.lower() == target:
+            return torrent
+    return None
+
+
+def probe_existing_torrent(
+    torrents: list[TorrentInfo], expected_hash: str | None
+) -> ProbeResult | None:
+    """Build an already-existed ProbeResult when expected_hash is already in qBittorrent.
+
+    Args:
+        torrents: Current torrents from qBittorrent.
+        expected_hash: Expected hex torrent hash, if known.
+
+    Returns:
+        ProbeResult with already_existed=True if found, otherwise None.
+    """
+    if not expected_hash:
+        return None
+    existing = find_torrent_by_hash(torrents, expected_hash)
+    if existing is None:
+        return None
+    if existing.is_failed_state:
+        return ProbeResult(
+            ok=False,
+            hashes=set(),
+            already_existed=True,
+            reason=f"Existing torrent in '{existing.state}' state",
+        )
+    return ProbeResult(
+        ok=True,
+        hashes={existing.hash},
+        already_existed=True,
+    )
 
 
 def select_live_torrents(

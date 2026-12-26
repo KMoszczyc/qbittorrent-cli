@@ -10,13 +10,28 @@ import urllib.parse
 import urllib.request
 
 from qbit_cli.models import ProbeResult, SearchResult, TorrentInfo
-from qbit_cli.utils import extract_search_id, find_new_hashes
+from qbit_cli.utils import extract_search_id, find_new_hashes, probe_existing_torrent
 
 
 DEFAULT_SEARCH_TIMEOUT = 4.0
 SEARCH_MIN_WAIT = 2.0
 SEARCH_PLATEAU_WINDOW = 1.0
 SEARCH_RESULTS_LIMIT = 500
+
+
+def _read_http_error_body(exc: urllib.error.HTTPError) -> str:
+    """Extract decoded body text from an HTTPError, falling back to HTTP status text.
+
+    Args:
+        exc: HTTPError raised by urllib opener.
+
+    Returns:
+        Non-empty response body string or 'HTTP <code>: <reason>'.
+    """
+    body = ""
+    if exc.fp is not None:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+    return body or f"HTTP {exc.code}: {exc.reason}"
 
 
 class QBitClient:
@@ -131,9 +146,16 @@ class QBitClient:
                     {**payload, "downloader": downloader},
                 )
             except urllib.error.HTTPError as exc:
+                if exc.code == 409:
+                    return _read_http_error_body(exc)
                 if exc.code not in {400, 415}:
                     raise
-        return self.api_post("/api/v2/torrents/add", payload)
+        try:
+            return self.api_post("/api/v2/torrents/add", payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code in {409, 415}:
+                return _read_http_error_body(exc)
+            raise
 
     def delete_torrents(self, hashes: set[str], delete_files: bool = True) -> None:
         """Delete the specified torrent hashes from qBittorrent."""
@@ -160,14 +182,27 @@ class QBitClient:
         before_hashes: set[str],
         timeout: float = 8.0,
         poll_interval: float = 0.5,
+        expected_hashes: set[str] | None = None,
     ) -> set[str]:
-        """Poll briefly after adding a torrent until new hash(es) appear."""
+        """Poll briefly after adding a torrent until new or expected hash(es) appear."""
+        expected = {h.lower() for h in (expected_hashes or set()) if h}
         deadline = time.monotonic() + timeout
         while True:
             current = self.get_torrents("all")
             new_hashes = find_new_hashes(before_hashes, current)
             if new_hashes:
                 return new_hashes
+            if expected:
+                matched = {
+                    t.hash
+                    for t in current
+                    if t.hash
+                    and (
+                        t.hash.lower() in expected or t.infohash_v1.lower() in expected
+                    )
+                }
+                if matched:
+                    return matched
             if time.monotonic() >= deadline:
                 return set()
             time.sleep(poll_interval)
@@ -190,23 +225,9 @@ class QBitClient:
             discovered_new |= find_new_hashes(before_hashes, current)
 
             if not discovered_new and expected:
-                for torrent in current:
-                    if (
-                        torrent.hash.lower() == expected
-                        or torrent.infohash_v1.lower() == expected
-                    ):
-                        if torrent.is_failed_state:
-                            return ProbeResult(
-                                ok=False,
-                                hashes=set(),
-                                already_existed=True,
-                                reason=f"Existing torrent in '{torrent.state}' state",
-                            )
-                        return ProbeResult(
-                            ok=True,
-                            hashes={torrent.hash},
-                            already_existed=True,
-                        )
+                existing_probe = probe_existing_torrent(current, expected)
+                if existing_probe is not None:
+                    return existing_probe
 
             if discovered_new:
                 targets = [t for t in current if t.hash in discovered_new]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from qbit_cli.models import (
+    AddTorrentResult,
     ReleaseTraits,
     SearchResult,
     TorrentInfo,
@@ -325,3 +326,72 @@ def test_parse_pub_date_formats(raw_val: object, expected: int) -> None:
 def test_search_result_from_api_added_fallback() -> None:
     item = SearchResult.from_api({"fileName": "Film.2024.mkv", "added": 1720000000})
     assert item.pub_date == 1720000000
+
+
+@pytest.mark.parametrize(
+    (
+        "raw",
+        "expected_ok",
+        "expected_hashes",
+        "expected_success",
+        "expected_pending",
+        "expected_failure",
+        "expected_conflict",
+    ),
+    [
+        ("Ok.", True, (), 1, 0, 0, False),
+        (" ok. \n", True, (), 1, 0, 0, False),
+        (
+            '{"added_torrent_ids":["2BA288f93fe20b98ca77ebb2aba7a27aeffbfafe"],'
+            '"failure_count":0,"pending_count":0,"success_count":1}',
+            True,
+            ("2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe",),
+            1,
+            0,
+            0,
+            False,
+        ),
+        (
+            '{"added_torrent_ids":[],"failure_count":0,"pending_count":1,"success_count":0}',
+            True,
+            (),
+            0,
+            1,
+            0,
+            False,
+        ),
+        (
+            '{"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0}',
+            False,
+            (),
+            0,
+            0,
+            1,
+            True,
+        ),
+        ("Conflict", False, (), 0, 0, 0, True),
+        ("HTTP 409: Conflict", False, (), 0, 0, 0, True),
+        ("Fails.", False, (), 0, 0, 0, False),
+        ("", False, (), 0, 0, 0, False),
+        ('{"unexpected": 1}', False, (), 0, 0, 0, False),
+        ("{malformed", False, (), 0, 0, 0, False),
+    ],
+)
+def test_add_torrent_result_from_api(
+    raw: str,
+    expected_ok: bool,
+    expected_hashes: tuple[str, ...],
+    expected_success: int,
+    expected_pending: int,
+    expected_failure: int,
+    expected_conflict: bool,
+) -> None:
+    result = AddTorrentResult.from_api(raw)
+    assert result.ok is expected_ok
+    assert result.added_hashes == expected_hashes
+    assert result.success_count == expected_success
+    assert result.pending_count == expected_pending
+    assert result.failure_count == expected_failure
+    assert result.conflict is expected_conflict
+    if not expected_ok:
+        assert result.reason

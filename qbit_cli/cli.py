@@ -11,6 +11,7 @@ from qbit_cli.client import DEFAULT_SEARCH_TIMEOUT, QBitClient
 from qbit_cli.display import print_search_table, print_torrents_table, watch_torrents
 from qbit_cli.models import (
     PRIORITY_PROFILES,
+    AddTorrentResult,
     Destination,
     ProbeResult,
     SearchResult,
@@ -23,6 +24,8 @@ from qbit_cli.scoring import (
 from qbit_cli.utils import (
     extract_btih,
     filter_torrents_by_query,
+    find_torrent_by_hash,
+    probe_existing_torrent,
     fmt_size,
     infer_auto_destination,
     is_torrent_link,
@@ -187,13 +190,27 @@ def queue_and_watch(
         {t.hash for t in client.get_torrents("all") if t.hash} if watch else set()
     )
     resp = client.add_torrent(download_url, dest.path)
-    if resp.strip().upper() != "OK.":
-        print(f"qBittorrent response: {resp}", file=sys.stderr)
+    add_result = AddTorrentResult.from_api(resp)
+    btih = extract_btih(download_url)
+    if not add_result.ok:
+        if add_result.conflict and btih:
+            existing = find_torrent_by_hash(client.get_torrents("all"), btih)
+            if existing is not None:
+                print(f"Already in qBittorrent -> {dest.path}")
+                if watch:
+                    return run_watch(client, target_hashes={existing.hash})
+                return 0
+        print(add_result.reason, file=sys.stderr)
         return 1
 
     print(f"Queued -> {dest.path}")
     if watch:
-        new_hashes = client.wait_for_new_torrents(before_hashes)
+        expected_hashes = set(add_result.added_hashes) or ({btih} if btih else set())
+        new_hashes = (
+            client.wait_for_new_torrents(before_hashes, expected_hashes=expected_hashes)
+            if expected_hashes
+            else client.wait_for_new_torrents(before_hashes)
+        )
         return run_watch(client, target_hashes=new_hashes)
     return 0
 
@@ -204,7 +221,8 @@ def queue_and_verify(
     dest: Destination,
 ) -> ProbeResult:
     """Queue a search candidate using plugin resolver when needed and verify liveness."""
-    before_hashes = {t.hash for t in client.get_torrents("all") if t.hash}
+    before_torrents = client.get_torrents("all")
+    before_hashes = {t.hash for t in before_torrents if t.hash}
     downloader = candidate.engine_name if candidate.use_plugin_downloader else ""
     if downloader:
         resp = client.add_torrent(
@@ -213,14 +231,22 @@ def queue_and_verify(
     else:
         resp = client.add_torrent(candidate.download_url, dest.path)
 
-    if resp.strip().upper() != "OK.":
+    add_result = AddTorrentResult.from_api(resp)
+    expected_hash = (
+        add_result.added_hashes[0] if add_result.added_hashes else None
+    ) or extract_btih(candidate.download_url)
+
+    if not add_result.ok:
+        if add_result.conflict:
+            existing_probe = probe_existing_torrent(before_torrents, expected_hash)
+            if existing_probe is not None:
+                return existing_probe
         return ProbeResult(
             ok=False,
             hashes=set(),
-            reason=f"qBittorrent response: {resp.strip()}",
+            reason=add_result.reason,
         )
 
-    expected_hash = extract_btih(candidate.download_url)
     return client.verify_added_torrent(before_hashes, expected_hash=expected_hash)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import json
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -283,3 +284,92 @@ class ProbeResult:
     hashes: set[str]
     already_existed: bool = False
     reason: str = ""
+
+
+@dataclass(frozen=True)
+class AddTorrentResult:
+    """Normalized response from POST /api/v2/torrents/add (legacy text or v5.2+ JSON)."""
+
+    ok: bool
+    added_hashes: tuple[str, ...] = ()
+    success_count: int = 0
+    pending_count: int = 0
+    failure_count: int = 0
+    conflict: bool = False
+    reason: str = ""
+
+    @classmethod
+    def from_api(cls, raw: str) -> AddTorrentResult:
+        """Parse a raw /api/v2/torrents/add response body from legacy or v5.2+ WebAPI.
+
+        Args:
+            raw: Raw response string (or extracted HTTP error body) from /torrents/add.
+
+        Returns:
+            Normalized AddTorrentResult with status, hashes, counts, and failure reason.
+        """
+        text = raw.strip()
+        if not text:
+            return cls(ok=False, reason="qBittorrent response: (empty)")
+        upper = text.upper()
+        if upper == "OK.":
+            return cls(ok=True, success_count=1)
+        if upper == "CONFLICT" or upper.startswith("HTTP 409"):
+            return cls(
+                ok=False,
+                conflict=True,
+                reason=f"qBittorrent response: {text}",
+            )
+        if text.startswith("{"):
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, dict) and any(
+                key in payload
+                for key in (
+                    "success_count",
+                    "pending_count",
+                    "failure_count",
+                    "added_torrent_ids",
+                )
+            ):
+                try:
+                    success_count = int(payload.get("success_count") or 0)
+                    pending_count = int(payload.get("pending_count") or 0)
+                    failure_count = int(payload.get("failure_count") or 0)
+                except (TypeError, ValueError):
+                    return cls(ok=False, reason=f"qBittorrent response: {text}")
+                raw_ids = payload.get("added_torrent_ids")
+                added_hashes = (
+                    tuple(
+                        str(item).strip().lower()
+                        for item in raw_ids
+                        if str(item).strip()
+                    )
+                    if isinstance(raw_ids, list)
+                    else ()
+                )
+                if success_count > 0 or pending_count > 0:
+                    return cls(
+                        ok=True,
+                        added_hashes=added_hashes,
+                        success_count=success_count,
+                        pending_count=pending_count,
+                        failure_count=failure_count,
+                    )
+                reason = (
+                    f"qBittorrent rejected torrent (failures: {failure_count})"
+                    if failure_count > 0
+                    else f"qBittorrent response: {text}"
+                )
+                return cls(
+                    ok=False,
+                    added_hashes=added_hashes,
+                    success_count=success_count,
+                    pending_count=pending_count,
+                    failure_count=failure_count,
+                    conflict=failure_count > 0,
+                    reason=reason,
+                )
+        return cls(ok=False, reason=f"qBittorrent response: {text}")

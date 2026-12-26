@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from qbit_cli.client import QBitClient
+from qbit_cli.client import QBitClient, _read_http_error_body
 
 
 class _FakeResponse:
@@ -318,3 +318,153 @@ def test_search_torrents_early_stop_and_timeout(
     assert len(status_calls) == expected_status_polls
     assert recorded[-2][1].endswith("/api/v2/search/stop")
     assert recorded[-1][1].endswith("/api/v2/search/delete")
+
+
+@pytest.mark.parametrize(
+    ("code", "reason", "body", "expected"),
+    [
+        (
+            409,
+            "Conflict",
+            BytesIO(b'{"failure_count":1,"pending_count":0,"success_count":0}'),
+            '{"failure_count":1,"pending_count":0,"success_count":0}',
+        ),
+        (409, "Conflict", BytesIO(b"  Conflict \n"), "Conflict"),
+        (409, "Conflict", BytesIO(b""), "HTTP 409: Conflict"),
+        (415, "Unsupported Media Type", None, "HTTP 415: Unsupported Media Type"),
+    ],
+)
+def test_read_http_error_body(
+    code: int, reason: str, body: BytesIO | None, expected: str
+) -> None:
+    exc = urllib.error.HTTPError(
+        "http://127.0.0.1:8085/api/v2/torrents/add", code, reason, {}, body
+    )
+    assert _read_http_error_body(exc) == expected
+
+
+@pytest.mark.parametrize(
+    ("response", "expected", "downloader", "expected_calls"),
+    [
+        (
+            json.dumps(
+                {
+                    "added_torrent_ids": ["2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"],
+                    "failure_count": 0,
+                    "pending_count": 0,
+                    "success_count": 1,
+                }
+            ),
+            json.dumps(
+                {
+                    "added_torrent_ids": ["2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"],
+                    "failure_count": 0,
+                    "pending_count": 0,
+                    "success_count": 1,
+                }
+            ),
+            "",
+            1,
+        ),
+        (
+            urllib.error.HTTPError(
+                "http://127.0.0.1:8085/api/v2/torrents/add",
+                409,
+                "Conflict",
+                {},
+                BytesIO(b'{"failure_count":1,"pending_count":0,"success_count":0}'),
+            ),
+            '{"failure_count":1,"pending_count":0,"success_count":0}',
+            "",
+            1,
+        ),
+        (
+            urllib.error.HTTPError(
+                "http://127.0.0.1:8085/api/v2/torrents/add",
+                409,
+                "Conflict",
+                {},
+                BytesIO(b"Conflict"),
+            ),
+            "Conflict",
+            "1337x",
+            1,
+        ),
+        (
+            urllib.error.HTTPError(
+                "http://127.0.0.1:8085/api/v2/torrents/add",
+                415,
+                "Unsupported Media Type",
+                {},
+                None,
+            ),
+            "HTTP 415: Unsupported Media Type",
+            "",
+            1,
+        ),
+    ],
+)
+def test_add_torrent_v5_json_and_http_errors(
+    response: str | Exception, expected: str, downloader: str, expected_calls: int
+) -> None:
+    client, recorded = _make_client([response])
+    assert (
+        client.add_torrent(
+            "https://example.com/item.torrent",
+            "/media/plex/Movies",
+            downloader=downloader,
+        )
+        == expected
+    )
+    assert len(recorded) == expected_calls
+
+
+def test_add_torrent_propagates_500() -> None:
+    err = urllib.error.HTTPError(
+        "http://127.0.0.1:8085/api/v2/torrents/add",
+        500,
+        "Internal Server Error",
+        {},
+        None,
+    )
+    client, _ = _make_client([err])
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        client.add_torrent("https://example.com/item.torrent", "/media/plex/Movies")
+    assert exc_info.value.code == 500
+
+
+@pytest.mark.parametrize(
+    ("torrents", "expected_hashes", "expected"),
+    [
+        (
+            [{"hash": "ExistingHash", "infohash_v1": ""}],
+            {"existinghash"},
+            {"ExistingHash"},
+        ),
+        (
+            [{"hash": "primary", "infohash_v1": "V1Existing"}],
+            {"v1existing"},
+            {"primary"},
+        ),
+    ],
+)
+def test_wait_for_new_torrents_matches_expected_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+    torrents: list[dict],
+    expected_hashes: set[str],
+    expected: set[str],
+) -> None:
+    monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
+    ticks = iter([0.0, 0.1])
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: next(ticks))
+
+    client, _ = _make_client([json.dumps(torrents)])
+    assert (
+        client.wait_for_new_torrents(
+            {"ExistingHash", "primary"},
+            timeout=5.0,
+            poll_interval=0.01,
+            expected_hashes=expected_hashes,
+        )
+        == expected
+    )

@@ -567,3 +567,187 @@ def test_main_conflicting_add_args_returns_2(
     )
     assert code == 2
     assert "Unexpected positional arguments" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("add_resp", "download_url", "expected_hash_arg"),
+    [
+        (
+            '{"added_torrent_ids":["2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"],'
+            '"failure_count":0,"pending_count":0,"success_count":1}',
+            "https://example.com/movie.torrent",
+            "2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe",
+        ),
+        (
+            '{"added_torrent_ids":[],"failure_count":0,"pending_count":1,"success_count":0}',
+            "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "a" * 40,
+        ),
+    ],
+)
+def test_queue_and_verify_v5_json_success(
+    add_resp: str, download_url: str, expected_hash_arg: str
+) -> None:
+    client = MagicMock()
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = add_resp
+    client.verify_added_torrent.return_value = ProbeResult(
+        ok=True, hashes={expected_hash_arg}
+    )
+    candidate = SearchResult("Movie.2024", 1024, 50, 2, download_url, "")
+    dest = Destination("1", "Movies", "/media/plex/Movies")
+
+    probe = cli.queue_and_verify(client, candidate, dest)
+    assert probe.ok is True
+    client.verify_added_torrent.assert_called_once_with(
+        set(), expected_hash=expected_hash_arg
+    )
+
+
+@pytest.mark.parametrize(
+    ("existing_state", "has_existing", "expected_ok", "expected_already"),
+    [
+        ("downloading", True, True, True),
+        ("error", True, False, True),
+        ("downloading", False, False, False),
+    ],
+)
+def test_queue_and_verify_v5_conflict(
+    existing_state: str,
+    has_existing: bool,
+    expected_ok: bool,
+    expected_already: bool,
+) -> None:
+    btih = "a" * 40
+    client = MagicMock()
+    client.get_torrents.return_value = (
+        [
+            TorrentInfo(
+                hash=btih,
+                name="Existing",
+                size=1024,
+                downloaded=512,
+                progress=0.5,
+                dlspeed=100,
+                eta=10,
+                state=existing_state,
+                ratio=0.0,
+                completion_on=0,
+                save_path="/media/plex/Movies",
+            )
+        ]
+        if has_existing
+        else []
+    )
+    client.add_torrent.return_value = (
+        '{"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0}'
+    )
+    candidate = SearchResult(
+        "Movie.2024", 1024, 50, 2, f"magnet:?xt=urn:btih:{btih}", ""
+    )
+    dest = Destination("1", "Movies", "/media/plex/Movies")
+
+    probe = cli.queue_and_verify(client, candidate, dest)
+    assert probe.ok is expected_ok
+    assert probe.already_existed is expected_already
+    client.verify_added_torrent.assert_not_called()
+
+
+def test_run_search_accepts_v5_json_add_response(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inputs = iter(["1", "1"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
+    client = MagicMock()
+    client.search_torrents.return_value = [
+        SearchResult("Movie.2024", 1024, 50, 2, "magnet:?xt=1", "")
+    ]
+    client.get_torrents.return_value = []
+    client.add_torrent.return_value = (
+        '{"added_torrent_ids":["2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"],'
+        '"failure_count":0,"pending_count":0,"success_count":1}'
+    )
+    client.verify_added_torrent.return_value = ProbeResult(
+        ok=True, hashes={"2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"}
+    )
+
+    code = cli.run_search(
+        client=client,
+        query="movie",
+        sort_by="seeders",
+        limit=20,
+        destinations={"1": Destination("1", "Movies", "/media/plex/Movies")},
+        watch=True,
+    )
+    assert code == 0
+    assert watched == [{"2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"}]
+    assert "Queued -> /media/plex/Movies" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("add_resp", "watch", "expected_msg", "expected_watched"),
+    [
+        (
+            '{"added_torrent_ids":["2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"],'
+            '"failure_count":0,"pending_count":0,"success_count":1}',
+            True,
+            "Queued -> /media/plex/Movies",
+            [{"2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"}],
+        ),
+        (
+            '{"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0}',
+            True,
+            "Already in qBittorrent -> /media/plex/Movies",
+            [{"a" * 40}],
+        ),
+        (
+            "Conflict",
+            False,
+            "Already in qBittorrent -> /media/plex/Movies",
+            [],
+        ),
+    ],
+)
+def test_queue_and_watch_v5_json_and_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    add_resp: str,
+    watch: bool,
+    expected_msg: str,
+    expected_watched: list[set[str]],
+) -> None:
+    btih = "a" * 40
+    watched: list[set[str]] = []
+    monkeypatch.setattr(
+        cli, "watch_torrents", lambda _client, hashes: watched.append(hashes)
+    )
+    client = MagicMock()
+    client.get_torrents.return_value = [
+        TorrentInfo(
+            hash=btih,
+            name="Existing",
+            size=1024,
+            downloaded=512,
+            progress=0.5,
+            dlspeed=100,
+            eta=10,
+            state="downloading",
+            ratio=0.0,
+            completion_on=0,
+            save_path="/media/plex/Movies",
+        )
+    ]
+    client.add_torrent.return_value = add_resp
+    client.wait_for_new_torrents.return_value = {
+        "2ba288f93fe20b98ca77ebb2aba7a27aeffbfafe"
+    }
+
+    dest = Destination("1", "Movies", "/media/plex/Movies")
+    code = cli.queue_and_watch(client, f"magnet:?xt=urn:btih:{btih}", dest, watch=watch)
+    assert code == 0
+    assert watched == expected_watched
+    assert expected_msg in capsys.readouterr().out

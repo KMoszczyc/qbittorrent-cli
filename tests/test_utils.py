@@ -12,6 +12,8 @@ from qbit_cli.utils import (
     extract_btih,
     extract_search_id,
     find_new_hashes,
+    find_torrent_by_hash,
+    probe_existing_torrent,
     fmt_eta,
     fmt_size,
     fmt_speed,
@@ -272,6 +274,84 @@ def test_find_new_hashes() -> None:
     before = {"a", "b"}
     current = [_torrent("a"), _torrent("b"), _torrent("c"), _torrent("")]
     assert find_new_hashes(before, current) == {"c"}
+
+
+@pytest.mark.parametrize(
+    ("expected_hash", "expected_match"),
+    [
+        ("abc123", "abc123"),
+        ("ABC123", "abc123"),
+        ("v1hash", "primary"),
+        ("V1HASH", "primary"),
+        ("", None),
+        ("   ", None),
+        ("missing", None),
+    ],
+)
+def test_find_torrent_by_hash(expected_hash: str, expected_match: str | None) -> None:
+    torrents = [
+        _torrent("abc123"),
+        TorrentInfo(
+            hash="primary",
+            name="T2",
+            size=1000,
+            downloaded=500,
+            progress=0.5,
+            dlspeed=100,
+            eta=10,
+            state="downloading",
+            ratio=0.0,
+            completion_on=0,
+            save_path="/media/plex/Movies",
+            infohash_v1="v1hash",
+        ),
+    ]
+    found = find_torrent_by_hash(torrents, expected_hash)
+    assert (found.hash if found else None) == expected_match
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_hash", "expect_none", "expect_ok", "expect_hashes"),
+    [
+        ("downloading", "abc123", False, True, {"abc123"}),
+        ("uploading", "V1HASH", False, True, {"primary"}),
+        ("error", "abc123", False, False, set()),
+        ("downloading", None, True, False, set()),
+        ("downloading", "missing", True, False, set()),
+    ],
+)
+def test_probe_existing_torrent(
+    state: str,
+    expected_hash: str | None,
+    expect_none: bool,
+    expect_ok: bool,
+    expect_hashes: set[str],
+) -> None:
+    torrents = [
+        _torrent("abc123", state=state),
+        TorrentInfo(
+            hash="primary",
+            name="T2",
+            size=1000,
+            downloaded=500,
+            progress=0.5,
+            dlspeed=100,
+            eta=10,
+            state="uploading",
+            ratio=0.0,
+            completion_on=0,
+            save_path="/media/plex/Movies",
+            infohash_v1="v1hash",
+        ),
+    ]
+    probe = probe_existing_torrent(torrents, expected_hash)
+    if expect_none:
+        assert probe is None
+    else:
+        assert probe is not None
+        assert probe.already_existed is True
+        assert probe.ok is expect_ok
+        assert probe.hashes == expect_hashes
 
 
 def test_select_live_torrents_prioritizes_targets_and_downloading() -> None:
