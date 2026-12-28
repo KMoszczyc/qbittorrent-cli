@@ -16,17 +16,21 @@ DESTINATIONS = {
 
 ## Setup
 
-Make `qbit.sh` executable:
+Recommended (marks scripts executable, symlinks `~/.local/bin/{qbit,qsubs}`, checks `ffprobe`, and optionally runs `qsubs --setup` and `--install-hook`):
 
 ```bash
-chmod +x qbit.sh
+bash setup.sh
 ```
 
-Add the `qbit` alias to `~/.bashrc` using `$(pwd)` from the project directory:
+Pass `--no-prompts` to skip the interactive `qsubs` prompts. If `~/.local/bin` is already on your `$PATH` (default on Debian/Ubuntu), `qbit` and `qsubs` work immediately with no shell reload.
+
+Manual alternative:
 
 ```bash
-echo "alias qbit='$(pwd)/qbit.sh'" >> ~/.bashrc
-source ~/.bashrc
+chmod +x qbit.sh qsubs.sh
+mkdir -p ~/.local/bin
+ln -sfn "$(pwd)/qbit.sh" ~/.local/bin/qbit
+ln -sfn "$(pwd)/qsubs.sh" ~/.local/bin/qsubs
 ```
 
 ## Arguments
@@ -132,11 +136,9 @@ qbit -l --filter downloading -n 10
 
 ### Setup & Hook
 
-```bash
-chmod +x qsubs.sh
-echo "alias qsubs='$(pwd)/qsubs.sh'" >> ~/.bashrc
-source ~/.bashrc
+`bash setup.sh` installs the `qsubs` symlink in `~/.local/bin` and walks you through both commands below. You can also run them individually anytime:
 
+```bash
 # Interactive API key & Plex token setup (saved to ~/.config/qbit-cli/config.json with chmod 600)
 qsubs --setup
 
