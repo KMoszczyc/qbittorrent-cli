@@ -148,10 +148,11 @@ def _search_and_rank(
     language: str,
     *,
     stop_on_hash: bool,
-) -> tuple[list[SubtitleCandidate], list[str]]:
+) -> tuple[list[SubtitleCandidate], list[str], list[str]]:
     candidates: list[SubtitleCandidate] = []
     errors: list[str] = []
-    for name in order:
+    remaining: list[str] = []
+    for idx, name in enumerate(order):
         provider = provider_map.get(name)
         if provider is None:
             continue
@@ -163,9 +164,10 @@ def _search_and_rank(
         scored = [score_candidate(c, video) for c in raw_cands]
         candidates.extend(scored)
         if stop_on_hash and any(c.match_tier == "hash" for c in scored):
+            remaining = order[idx + 1 :]
             break
     candidates.sort(key=lambda c: c.score, reverse=True)
-    return candidates, errors
+    return candidates, errors, remaining
 
 
 def _try_download_candidates(
@@ -266,7 +268,7 @@ def process_videos(
                 continue
 
             order = select_provider_order(lang, is_season_pack)
-            candidates, search_errors = _search_and_rank(
+            candidates, search_errors, remaining = _search_and_rank(
                 provider_map,
                 order,
                 info,
@@ -309,6 +311,24 @@ def process_videos(
                 chosen_list = [picked]
 
             outcome = _try_download_candidates(provider_map, chosen_list, info, lang)
+            if (
+                (outcome is None or outcome.status != "downloaded")
+                and pick_callback is None
+                and remaining
+            ):
+                fb_candidates, _, _ = _search_and_rank(
+                    provider_map,
+                    remaining,
+                    info,
+                    lang,
+                    stop_on_hash=False,
+                )
+                if fb_candidates:
+                    fb_outcome = _try_download_candidates(
+                        provider_map, fb_candidates, info, lang
+                    )
+                    if fb_outcome is not None and fb_outcome.status == "downloaded":
+                        outcome = fb_outcome
             if outcome is None:
                 results.append(
                     SubtitleDownloadResult(

@@ -189,6 +189,7 @@ def test_subdl_provider_search_fallback_and_zip_cache() -> None:
     assert b"Ep2" in provider.download(cands[0], ep2)
     # 2 searches + only 1 zip download across both episodes
     assert len(opener.requests) == 3
+    assert opener.requests[-1].get_header("User-agent") == "qsubs v1.0"
 
 
 def test_opensubtitles_provider_search_login_and_401_retry(tmp_path: Path) -> None:
@@ -234,6 +235,7 @@ def test_opensubtitles_provider_search_login_and_401_retry(tmp_path: Path) -> No
     assert cands[0].match_tier == "hash"
     assert cands[0].download_id == "42"
     assert provider.download(cands[0], video) == srt_bytes
+    assert opener.requests[-1].get_header("User-agent") == "qsubs v1.0"
 
 
 def test_build_providers_respects_configured_keys() -> None:

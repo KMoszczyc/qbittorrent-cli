@@ -220,7 +220,11 @@ class SubDLProvider:
     def _query(self, params: dict[str, str | int]) -> list[dict]:
         full_params = {"api_key": self.api_key, **params}
         url = f"{SUBDL_API_URL}?{urllib.parse.urlencode(full_params)}"
-        req = urllib.request.Request(url, method="GET")
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"User-Agent": OPENSUBTITLES_USER_AGENT},
+        )
         raw = _open_url(self._opener, req, self.timeout)
         payload = json.loads(raw.decode("utf-8"))
         if not isinstance(payload, dict):
@@ -283,7 +287,11 @@ class SubDLProvider:
         dl_url = candidate.download_id
         zip_bytes = self._zip_cache.get(dl_url)
         if zip_bytes is None:
-            req = urllib.request.Request(dl_url, method="GET")
+            req = urllib.request.Request(
+                dl_url,
+                method="GET",
+                headers={"User-Agent": OPENSUBTITLES_USER_AGENT},
+            )
             zip_bytes = _open_url(self._opener, req, self.timeout)
             self._zip_cache[dl_url] = zip_bytes
         extracted = extract_srt_from_zip(zip_bytes, video)
@@ -476,7 +484,11 @@ class OpenSubtitlesProvider:
                 link = self._request_download_link(file_id, token, base_url)
             else:
                 raise
-        req = urllib.request.Request(link, method="GET")
+        req = urllib.request.Request(
+            link,
+            method="GET",
+            headers={"User-Agent": OPENSUBTITLES_USER_AGENT},
+        )
         return _open_url(self._opener, req, self.timeout)
 
 

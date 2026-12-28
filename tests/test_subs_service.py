@@ -400,3 +400,56 @@ def test_format_http_error(
     fp = io.BytesIO(body) if body is not None else None
     exc = urllib.error.HTTPError("https://example", code, reason, {}, fp)
     assert _format_http_error(exc) == expected
+
+
+def test_process_videos_falls_back_when_early_hash_provider_download_fails(
+    tmp_path: Path,
+) -> None:
+    import urllib.error
+
+    video = tmp_path / "LOTR.2001.EXTENDED.2160p.BluRay.x265-Tigole.mkv"
+    video.write_bytes(b"fake")
+
+    class _FailingProvider:
+        name = "opensubtitles"
+
+        def search(
+            self, video: VideoMediaInfo, language: str
+        ) -> list[SubtitleCandidate]:
+            return [
+                SubtitleCandidate(
+                    "opensubtitles", language, "LOTR.2001", "os1", match_tier="hash"
+                )
+            ]
+
+        def download(
+            self, candidate: SubtitleCandidate, video: VideoMediaInfo
+        ) -> bytes:
+            raise urllib.error.HTTPError("https://api", 403, "Forbidden", {}, None)
+
+    subdl_cand = SubtitleCandidate(
+        "subdl",
+        "en",
+        "LOTR.2001.EXTENDED.2160p.BluRay-Tigole",
+        "sd1",
+        match_tier="release",
+    )
+    providers = {
+        "opensubtitles": _FailingProvider(),
+        "subdl": _StubProvider(
+            "subdl",
+            {"en": [subdl_cand]},
+            {"sd1": b"1\n00:00:01,000 --> 00:00:02,000\nFallback OK\n"},
+        ),
+    }
+    results, warnings = process_videos(
+        [str(video)],
+        SubsConfig(languages=("en",)),
+        providers=providers,
+        refresh_plex=False,
+    )
+    assert warnings == []
+    assert len(results) == 1
+    assert results[0].status == "downloaded"
+    assert results[0].provider == "subdl"
+    assert (tmp_path / "LOTR.2001.EXTENDED.2160p.BluRay.x265-Tigole.en.srt").is_file()
