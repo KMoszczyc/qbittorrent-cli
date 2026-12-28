@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import urllib.error
@@ -11,6 +12,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from qbit_cli.client import QBitClient
@@ -70,8 +72,8 @@ def resolve_torrent_content_path(torrent: TorrentInfo) -> str:
     return os.path.join(torrent.save_path, torrent.name)
 
 
-def write_sidecar_atomic(dest_path: str, content: str) -> None:
-    """Atomically write UTF-8 subtitle text to dest_path."""
+def write_sidecar_atomic(dest_path: str, content: str, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 subtitle text to dest_path with readable mode."""
     parent = os.path.dirname(os.path.abspath(dest_path))
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -79,6 +81,7 @@ def write_sidecar_atomic(dest_path: str, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, dest_path)
     except Exception:
         if os.path.exists(tmp_path):
@@ -87,6 +90,20 @@ def write_sidecar_atomic(dest_path: str, content: str) -> None:
             except OSError:
                 pass
         raise
+
+
+def ensure_sidecar_readable(path: str) -> bool:
+    """Ensure an existing POSIX sidecar file has group/other read bits (e.g. 0600 -> 0644)."""
+    if os.name == "nt":
+        return False
+    try:
+        current_mode = stat.S_IMODE(os.stat(path).st_mode)
+        if (current_mode & 0o044) == 0o044:
+            return False
+        os.chmod(path, current_mode | 0o044)
+        return True
+    except OSError:
+        return False
 
 
 def build_hook_command(qsubs_script_path: str, python_bin: str = "python3") -> str:
@@ -247,15 +264,24 @@ def process_videos(
     provider_map = providers if providers is not None else build_providers(config)
 
     results: list[SubtitleDownloadResult] = []
-    downloaded_videos: list[str] = []
+    videos_to_refresh: list[str] = []
     warnings: list[str] = []
 
     for info in infos:
         needed, skipped = determine_needed_languages(info, target_langs, force=force)
-        results.extend(skipped)
-        if not needed:
-            continue
-        video_had_download = False
+        video_needs_refresh = False
+        for res in skipped:
+            if (
+                not dry_run
+                and res.status == "skipped_sidecar"
+                and res.saved_path
+                and ensure_sidecar_readable(res.saved_path)
+            ):
+                results.append(replace(res, warning="fixed permissions"))
+                video_needs_refresh = True
+            else:
+                results.append(res)
+
         for lang in needed:
             if dry_run:
                 results.append(
@@ -340,16 +366,16 @@ def process_videos(
             else:
                 results.append(outcome)
                 if outcome.status == "downloaded":
-                    video_had_download = True
-        if video_had_download:
-            downloaded_videos.append(info.path)
+                    video_needs_refresh = True
+        if video_needs_refresh:
+            videos_to_refresh.append(info.path)
 
-    if downloaded_videos and refresh_plex and not dry_run:
+    if videos_to_refresh and refresh_plex and not dry_run:
         active_plex = plex_client
         if active_plex is None and config.plex_token:
             active_plex = PlexClient(config.plex_url, config.plex_token)
         if active_plex is not None:
-            _, plex_warnings = active_plex.refresh_for_videos(downloaded_videos)
+            _, plex_warnings = active_plex.refresh_for_videos(videos_to_refresh)
             warnings.extend(plex_warnings)
 
     return results, warnings

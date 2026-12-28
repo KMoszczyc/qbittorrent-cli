@@ -9,10 +9,16 @@ import pytest
 
 from qbit_cli.config import SubsConfig
 from qbit_cli.models import SubtitleCandidate, TorrentInfo, VideoMediaInfo
+import os
+import stat
+from types import SimpleNamespace
+
+from qbit_cli import subs_service
 from qbit_cli.subs_service import (
     append_hook_log,
     build_hook_command,
     build_sidecar_path,
+    ensure_sidecar_readable,
     install_qbit_hook,
     process_videos,
     resolve_torrent_content_path,
@@ -453,3 +459,148 @@ def test_process_videos_falls_back_when_early_hash_provider_download_fails(
     assert results[0].status == "downloaded"
     assert results[0].provider == "subdl"
     assert (tmp_path / "LOTR.2001.EXTENDED.2160p.BluRay.x265-Tigole.en.srt").is_file()
+
+
+@pytest.mark.parametrize(
+    ("mode_arg", "expected_mode"),
+    [
+        (None, 0o644),
+        (0o664, 0o664),
+    ],
+)
+def test_write_sidecar_atomic_sets_mode_before_replace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode_arg: int | None,
+    expected_mode: int,
+) -> None:
+    dest = tmp_path / "sub" / "Movie.en.srt"
+    events: list[tuple[str, object]] = []
+    real_chmod = os.chmod
+    real_replace = os.replace
+
+    def fake_chmod(path: str | os.PathLike[str], mode: int) -> None:
+        events.append(("chmod", mode))
+        real_chmod(path, mode)
+
+    def fake_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        events.append(("replace", str(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(subs_service.os, "chmod", fake_chmod)
+    monkeypatch.setattr(subs_service.os, "replace", fake_replace)
+
+    content = "1\n00:00:01,000 --> 00:00:02,000\nHi\n"
+    if mode_arg is None:
+        write_sidecar_atomic(str(dest), content)
+    else:
+        write_sidecar_atomic(str(dest), content, mode=mode_arg)
+
+    assert dest.read_text(encoding="utf-8") == content
+    assert events == [("chmod", expected_mode), ("replace", str(dest))]
+    if os.name != "nt":
+        assert stat.S_IMODE(dest.stat().st_mode) == expected_mode
+
+
+@pytest.mark.parametrize(
+    ("os_name", "initial_mode", "expected_result", "expected_chmod"),
+    [
+        ("posix", 0o600, True, 0o644),
+        ("posix", 0o620, True, 0o664),
+        ("posix", 0o644, False, None),
+        ("posix", 0o664, False, None),
+        ("nt", 0o600, False, None),
+    ],
+)
+def test_ensure_sidecar_readable(
+    monkeypatch: pytest.MonkeyPatch,
+    os_name: str,
+    initial_mode: int,
+    expected_result: bool,
+    expected_chmod: int | None,
+) -> None:
+    calls: list[tuple[str, int | None]] = []
+
+    def fake_stat(path: str) -> SimpleNamespace:
+        calls.append(("stat", None))
+        return SimpleNamespace(st_mode=stat.S_IFREG | initial_mode)
+
+    def fake_chmod(path: str, mode: int) -> None:
+        calls.append(("chmod", mode))
+
+    monkeypatch.setattr(subs_service.os, "stat", fake_stat)
+    monkeypatch.setattr(subs_service.os, "chmod", fake_chmod)
+    monkeypatch.setattr(subs_service.os, "name", os_name)
+
+    assert ensure_sidecar_readable("/media/plex/Movies/Movie.en.srt") is expected_result
+    if os_name == "nt":
+        assert calls == []
+    elif expected_chmod is None:
+        assert calls == [("stat", None)]
+    else:
+        assert calls == [("stat", None), ("chmod", expected_chmod)]
+
+
+@pytest.mark.parametrize("fail_on", ["stat", "chmod"])
+def test_ensure_sidecar_readable_handles_os_error(
+    monkeypatch: pytest.MonkeyPatch,
+    fail_on: str,
+) -> None:
+    def fake_stat(path: str) -> SimpleNamespace:
+        if fail_on == "stat":
+            raise OSError("permission denied")
+        return SimpleNamespace(st_mode=stat.S_IFREG | 0o600)
+
+    def fake_chmod(path: str, mode: int) -> None:
+        raise OSError("operation not permitted")
+
+    monkeypatch.setattr(subs_service.os, "stat", fake_stat)
+    monkeypatch.setattr(subs_service.os, "chmod", fake_chmod)
+    monkeypatch.setattr(subs_service.os, "name", "posix")
+
+    assert ensure_sidecar_readable("/media/plex/Movies/Movie.en.srt") is False
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_process_videos_repairs_existing_sidecar_permissions_and_refreshes_plex(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    video = tmp_path / "Dune.2024.2160p.BluRay.x265-Tigole.mkv"
+    video.write_bytes(b"video")
+    sidecar = tmp_path / "Dune.2024.2160p.BluRay.x265-Tigole.en.srt"
+    sidecar.write_text("1\n00:00:01,000 --> 00:00:02,000\nHi\n", encoding="utf-8")
+
+    repaired_paths: list[str] = []
+
+    def fake_ensure(path: str) -> bool:
+        repaired_paths.append(path)
+        return True
+
+    monkeypatch.setattr(subs_service, "ensure_sidecar_readable", fake_ensure)
+
+    provider = MagicMock()
+    plex = MagicMock()
+    plex.refresh_for_videos.return_value = (1, [])
+
+    results, warnings = process_videos(
+        [str(video)],
+        SubsConfig(languages=("en",), plex_token="tok"),
+        dry_run=dry_run,
+        providers={"opensubtitles": provider, "subdl": provider},
+        plex_client=plex,
+    )
+
+    assert warnings == []
+    assert len(results) == 1
+    assert results[0].status == "skipped_sidecar"
+    provider.search.assert_not_called()
+    if dry_run:
+        assert repaired_paths == []
+        assert results[0].warning == ""
+        plex.refresh_for_videos.assert_not_called()
+    else:
+        assert repaired_paths == [str(sidecar)]
+        assert results[0].warning == "fixed permissions"
+        plex.refresh_for_videos.assert_called_once_with([str(video)])

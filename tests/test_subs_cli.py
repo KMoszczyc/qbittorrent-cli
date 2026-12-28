@@ -6,6 +6,8 @@ import io
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from qbit_cli.models import SubtitleCandidate, SubtitleDownloadResult, TorrentInfo
 from qbit_cli.subs_cli import (
     build_subs_parser,
@@ -84,6 +86,32 @@ def test_print_results_summary_outputs_all_statuses() -> None:
     assert "MISS" in text
     assert "ERR" in text
     assert "WARN plex down" in text
+
+
+@pytest.mark.parametrize(
+    ("warning", "expected"),
+    [
+        ("", "(sidecar exists)"),
+        ("fixed permissions", "(sidecar exists, fixed permissions)"),
+    ],
+)
+def test_print_results_summary_skipped_sidecar_warning(
+    warning: str, expected: str
+) -> None:
+    buf = io.StringIO()
+    print_results_summary(
+        [
+            SubtitleDownloadResult(
+                "/m/A.mkv",
+                "en",
+                "skipped_sidecar",
+                warning=warning,
+            )
+        ],
+        [],
+        file=buf,
+    )
+    assert expected in buf.getvalue()
 
 
 def test_run_hook_skips_outside_destinations(tmp_path: Path) -> None:

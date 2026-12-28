@@ -308,7 +308,10 @@ def print_results_summary(
             if res.warning:
                 print(f"       WARN: {res.warning}", file=stream)
         elif res.status == "skipped_sidecar":
-            print(f"  SKIP {name} [{res.language}] (sidecar exists)", file=stream)
+            detail = (
+                f"sidecar exists, {res.warning}" if res.warning else "sidecar exists"
+            )
+            print(f"  SKIP {name} [{res.language}] ({detail})", file=stream)
         elif res.status == "skipped_embedded":
             print(f"  SKIP {name} [{res.language}] (safe embedded text)", file=stream)
         elif res.status == "dry_run":
