@@ -293,6 +293,7 @@ def print_results_summary(
     warnings: list[str],
     *,
     file=None,
+    prefix: str = "",
 ) -> None:
     """Print a concise per-video summary of subtitle outcomes and warnings."""
     stream = sys.stdout if file is None else file
@@ -302,7 +303,7 @@ def print_results_summary(
             tag = " [SDH]" if res.hearing_impaired else ""
             tier = f" ({res.match_tier})" if res.match_tier else ""
             print(
-                f"  OK   {name} [{res.language}]{tag} <- {res.provider}{tier}",
+                f"  {prefix}OK   {name} [{res.language}]{tag} <- {res.provider}{tier}",
                 file=stream,
             )
             if res.warning:
@@ -311,16 +312,25 @@ def print_results_summary(
             detail = (
                 f"sidecar exists, {res.warning}" if res.warning else "sidecar exists"
             )
-            print(f"  SKIP {name} [{res.language}] ({detail})", file=stream)
+            print(f"  {prefix}SKIP {name} [{res.language}] ({detail})", file=stream)
         elif res.status == "skipped_embedded":
-            print(f"  SKIP {name} [{res.language}] (safe embedded text)", file=stream)
+            print(
+                f"  {prefix}SKIP {name} [{res.language}] (safe embedded text)",
+                file=stream,
+            )
         elif res.status == "dry_run":
-            print(f"  WOULD DOWNLOAD {name} [{res.language}]", file=stream)
+            print(
+                f"  {prefix}WOULD DOWNLOAD {name} [{res.language}]",
+                file=stream,
+            )
         elif res.status == "not_found":
             extra = f" ({res.warning})" if res.warning else ""
-            print(f"  MISS {name} [{res.language}]{extra}", file=stream)
+            print(f"  {prefix}MISS {name} [{res.language}]{extra}", file=stream)
         elif res.status == "error":
-            print(f"  ERR  {name} [{res.language}]: {res.error}", file=stream)
+            print(
+                f"  {prefix}ERR  {name} [{res.language}]: {res.error}",
+                file=stream,
+            )
     for warn in warnings:
         print(f"  WARN {warn}", file=stream)
 
@@ -459,6 +469,22 @@ def main(
             return 0
 
         pick_cb = prompt_pick_candidate if args.pick else None
+
+        def _on_video_done(
+            idx: int,
+            total: int,
+            _video_path: str,
+            video_results: list[SubtitleDownloadResult],
+        ) -> None:
+            prefix = f"[{idx}/{total}] " if total > 1 else ""
+            print_results_summary(
+                video_results,
+                [],
+                file=sys.stdout,
+                prefix=prefix,
+            )
+            sys.stdout.flush()
+
         results, warnings = process_videos(
             video_paths,
             config,
@@ -466,9 +492,10 @@ def main(
             force=args.force,
             dry_run=args.dry_run,
             pick_callback=pick_cb,
+            on_video_done=_on_video_done,
             refresh_plex=not args.no_plex,
         )
-        print_results_summary(results, warnings)
+        print_results_summary([], warnings)
         has_error = any(r.status == "error" for r in results)
         return 1 if has_error else 0
     except (urllib.error.URLError, ValueError) as exc:

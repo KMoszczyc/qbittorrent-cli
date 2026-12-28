@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from qbit_cli import subs_media, subs_service
 from qbit_cli.config import SubsConfig
-from qbit_cli.models import SubtitleCandidate, TorrentInfo, VideoMediaInfo
-import os
-import stat
-from types import SimpleNamespace
-
-from qbit_cli import subs_service
+from qbit_cli.models import (
+    SubtitleCandidate,
+    SubtitleTrack,
+    TorrentInfo,
+    VideoMediaInfo,
+)
 from qbit_cli.subs_service import (
     append_hook_log,
     build_hook_command,
@@ -604,3 +608,94 @@ def test_process_videos_repairs_existing_sidecar_permissions_and_refreshes_plex(
         assert repaired_paths == [str(sidecar)]
         assert results[0].warning == "fixed permissions"
         plex.refresh_for_videos.assert_called_once_with([str(video)])
+
+
+@pytest.mark.parametrize(
+    ("case", "langs", "expect_probe", "expect_os_hash", "expect_napi_hash"),
+    [
+        ("all_sidecars", ("en", "pl"), False, False, False),
+        ("all_embedded", ("en", "pl"), True, False, False),
+        ("en_only_needed", ("en",), True, True, False),
+        ("pl_needed", ("pl",), True, True, True),
+    ],
+)
+def test_process_videos_lazy_probe_and_hashing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    langs: tuple[str, ...],
+    expect_probe: bool,
+    expect_os_hash: bool,
+    expect_napi_hash: bool,
+) -> None:
+    video = tmp_path / "Dune.2024.1080p.WEB-DL.mkv"
+    video.write_bytes(b"video-data")
+    if case == "all_sidecars":
+        (tmp_path / "Dune.2024.1080p.WEB-DL.en.srt").write_text("hi", encoding="utf-8")
+        (tmp_path / "Dune.2024.1080p.WEB-DL.pl.srt").write_text("cz", encoding="utf-8")
+
+    probe_calls = 0
+    os_hash_calls = 0
+    napi_hash_calls = 0
+
+    def fake_probe(
+        path: str, ffprobe_bin: str = "ffprobe"
+    ) -> tuple[tuple[SubtitleTrack, ...], float]:
+        nonlocal probe_calls
+        probe_calls += 1
+        if case == "all_embedded":
+            return (
+                SubtitleTrack(codec="subrip", language="en"),
+                SubtitleTrack(codec="subrip", language="pl"),
+            ), 23.976
+        return (), 23.976
+
+    def fake_os_hash(path: str) -> tuple[str, int]:
+        nonlocal os_hash_calls
+        os_hash_calls += 1
+        return "oshash", 10
+
+    def fake_napi_hash(path: str) -> str:
+        nonlocal napi_hash_calls
+        napi_hash_calls += 1
+        return "napihash"
+
+    monkeypatch.setattr(subs_service, "probe_video_subtitles", fake_probe)
+    monkeypatch.setattr(subs_media, "compute_opensubtitles_hash", fake_os_hash)
+    monkeypatch.setattr(subs_media, "compute_napiprojekt_hash", fake_napi_hash)
+
+    empty_provider = MagicMock()
+    empty_provider.search.return_value = []
+    process_videos(
+        [str(video)],
+        SubsConfig(languages=langs),
+        providers={"opensubtitles": empty_provider, "napiprojekt": empty_provider},
+        refresh_plex=False,
+    )
+
+    assert (probe_calls > 0) is expect_probe
+    assert (os_hash_calls > 0) is expect_os_hash
+    assert (napi_hash_calls > 0) is expect_napi_hash
+
+
+def test_process_videos_invokes_on_video_done_in_order(tmp_path: Path) -> None:
+    v1 = tmp_path / "First.2024.mkv"
+    v2 = tmp_path / "Second.2024.mkv"
+    v1.write_bytes(b"1")
+    v2.write_bytes(b"2")
+    events: list[tuple[int, int, str, list[str]]] = []
+
+    def on_done(idx: int, total: int, path: str, res_list: list) -> None:
+        events.append((idx, total, path, [r.status for r in res_list]))
+
+    process_videos(
+        [str(v1), str(v2)],
+        SubsConfig(languages=("en",)),
+        dry_run=True,
+        on_video_done=on_done,
+        refresh_plex=False,
+    )
+    assert events == [
+        (1, 2, str(v1), ["dry_run"]),
+        (2, 2, str(v2), ["dry_run"]),
+    ]

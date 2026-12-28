@@ -27,8 +27,11 @@ from qbit_cli.models import (
 from qbit_cli.plex import PlexClient
 from qbit_cli.subs_format import normalize_subtitle_to_utf8_srt
 from qbit_cli.subs_media import (
-    determine_needed_languages,
+    check_sidecars_for_languages,
+    enrich_video_hashes,
+    filter_embedded_languages,
     parse_video_metadata,
+    probe_video_subtitles,
 )
 from qbit_cli.subs_providers import (
     NAPIPROJEKT_URL,
@@ -46,6 +49,7 @@ PickCallback = Callable[
     [VideoMediaInfo, str, list[SubtitleCandidate]],
     SubtitleCandidate | None,
 ]
+ProgressCallback = Callable[[int, int, str, list[SubtitleDownloadResult]], None]
 
 _LOOSE_MATCH_WARNING = (
     "loose match (no hash/release match) — check sync; run qsubs -i to pick another"
@@ -242,6 +246,7 @@ def process_videos(
     force: bool = False,
     dry_run: bool = False,
     pick_callback: PickCallback | None = None,
+    on_video_done: ProgressCallback | None = None,
     refresh_plex: bool = True,
     providers: dict[str, SubtitleProvider] | None = None,
     plex_client: PlexClient | None = None,
@@ -252,12 +257,7 @@ def process_videos(
         return [], []
     target_langs = languages if languages is not None else config.languages
     infos = [
-        parse_video_metadata(
-            path,
-            probe=True,
-            compute_hashes=not dry_run,
-            ffprobe_bin=ffprobe_bin,
-        )
+        parse_video_metadata(path, probe=False, compute_hashes=False)
         for path in video_paths
     ]
     is_season_pack = sum(1 for info in infos if info.is_episode) >= 2
@@ -266,109 +266,134 @@ def process_videos(
     results: list[SubtitleDownloadResult] = []
     videos_to_refresh: list[str] = []
     warnings: list[str] = []
+    total = len(infos)
 
-    for info in infos:
-        needed, skipped = determine_needed_languages(info, target_langs, force=force)
+    for idx, info in enumerate(infos, start=1):
+        video_results: list[SubtitleDownloadResult] = []
         video_needs_refresh = False
-        for res in skipped:
+        remaining_langs, sidecar_skipped = check_sidecars_for_languages(
+            info.path, target_langs, force=force
+        )
+        for res in sidecar_skipped:
             if (
                 not dry_run
                 and res.status == "skipped_sidecar"
                 and res.saved_path
                 and ensure_sidecar_readable(res.saved_path)
             ):
-                results.append(replace(res, warning="fixed permissions"))
+                video_results.append(replace(res, warning="fixed permissions"))
                 video_needs_refresh = True
             else:
-                results.append(res)
+                video_results.append(res)
 
-        for lang in needed:
-            if dry_run:
-                results.append(
-                    SubtitleDownloadResult(
-                        video_path=info.path,
-                        language=lang,
-                        status="dry_run",
-                    )
-                )
-                continue
-
-            order = select_provider_order(lang, is_season_pack)
-            candidates, search_errors, remaining = _search_and_rank(
-                provider_map,
-                order,
-                info,
-                lang,
-                stop_on_hash=(pick_callback is None),
+        if remaining_langs:
+            if os.path.isfile(info.path):
+                tracks, fps = probe_video_subtitles(info.path, ffprobe_bin=ffprobe_bin)
+                info = replace(info, embedded_tracks=tracks, fps=fps)
+            needed, embedded_skipped = filter_embedded_languages(
+                info, remaining_langs, force=force
             )
-            if not candidates:
-                if search_errors:
-                    results.append(
-                        SubtitleDownloadResult(
-                            video_path=info.path,
-                            language=lang,
-                            status="error",
-                            error="; ".join(search_errors),
-                        )
-                    )
-                else:
-                    results.append(
-                        SubtitleDownloadResult(
-                            video_path=info.path,
-                            language=lang,
-                            status="not_found",
-                        )
-                    )
-                continue
+            video_results.extend(embedded_skipped)
+            if needed and not dry_run:
+                info = enrich_video_hashes(
+                    info,
+                    need_os_hash=True,
+                    need_napi_hash="pl" in needed,
+                )
 
-            chosen_list = candidates
-            if pick_callback is not None:
-                picked = pick_callback(info, lang, candidates)
-                if picked is None:
-                    results.append(
+            for lang in needed:
+                if dry_run:
+                    video_results.append(
                         SubtitleDownloadResult(
                             video_path=info.path,
                             language=lang,
-                            status="not_found",
-                            warning="skipped by user",
+                            status="dry_run",
                         )
                     )
                     continue
-                chosen_list = [picked]
 
-            outcome = _try_download_candidates(provider_map, chosen_list, info, lang)
-            if (
-                (outcome is None or outcome.status != "downloaded")
-                and pick_callback is None
-                and remaining
-            ):
-                fb_candidates, _, _ = _search_and_rank(
+                order = select_provider_order(lang, is_season_pack)
+                candidates, search_errors, remaining = _search_and_rank(
                     provider_map,
-                    remaining,
+                    order,
                     info,
                     lang,
-                    stop_on_hash=False,
+                    stop_on_hash=(pick_callback is None),
                 )
-                if fb_candidates:
-                    fb_outcome = _try_download_candidates(
-                        provider_map, fb_candidates, info, lang
-                    )
-                    if fb_outcome is not None and fb_outcome.status == "downloaded":
-                        outcome = fb_outcome
-            if outcome is None:
-                results.append(
-                    SubtitleDownloadResult(
-                        video_path=info.path,
-                        language=lang,
-                        status="not_found",
-                    )
+                if not candidates:
+                    if search_errors:
+                        video_results.append(
+                            SubtitleDownloadResult(
+                                video_path=info.path,
+                                language=lang,
+                                status="error",
+                                error="; ".join(search_errors),
+                            )
+                        )
+                    else:
+                        video_results.append(
+                            SubtitleDownloadResult(
+                                video_path=info.path,
+                                language=lang,
+                                status="not_found",
+                            )
+                        )
+                    continue
+
+                chosen_list = candidates
+                if pick_callback is not None:
+                    picked = pick_callback(info, lang, candidates)
+                    if picked is None:
+                        video_results.append(
+                            SubtitleDownloadResult(
+                                video_path=info.path,
+                                language=lang,
+                                status="not_found",
+                                warning="skipped by user",
+                            )
+                        )
+                        continue
+                    chosen_list = [picked]
+
+                outcome = _try_download_candidates(
+                    provider_map, chosen_list, info, lang
                 )
-            else:
-                results.append(outcome)
-                if outcome.status == "downloaded":
-                    video_needs_refresh = True
+                if (
+                    (outcome is None or outcome.status != "downloaded")
+                    and pick_callback is None
+                    and remaining
+                ):
+                    fb_candidates, _, _ = _search_and_rank(
+                        provider_map,
+                        remaining,
+                        info,
+                        lang,
+                        stop_on_hash=False,
+                    )
+                    if fb_candidates:
+                        fb_outcome = _try_download_candidates(
+                            provider_map, fb_candidates, info, lang
+                        )
+                        if fb_outcome is not None and fb_outcome.status == "downloaded":
+                            outcome = fb_outcome
+                if outcome is None:
+                    video_results.append(
+                        SubtitleDownloadResult(
+                            video_path=info.path,
+                            language=lang,
+                            status="not_found",
+                        )
+                    )
+                else:
+                    video_results.append(outcome)
+                    if outcome.status == "downloaded":
+                        video_needs_refresh = True
+
+        results.extend(video_results)
         if video_needs_refresh:
             videos_to_refresh.append(info.path)
+        if on_video_done is not None:
+            on_video_done(idx, total, info.path, video_results)
 
     if videos_to_refresh and refresh_plex and not dry_run:
         active_plex = plex_client

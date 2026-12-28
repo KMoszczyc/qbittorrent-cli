@@ -12,12 +12,16 @@ from unittest.mock import patch
 import pytest
 
 from qbit_cli.models import Destination, SubtitleTrack, VideoMediaInfo
+from qbit_cli import subs_media
 from qbit_cli.subs_media import (
+    check_sidecars_for_languages,
     compute_napiprojekt_hash,
     compute_opensubtitles_hash,
     determine_needed_languages,
     discover_video_files,
+    enrich_video_hashes,
     extract_release_group,
+    filter_embedded_languages,
     find_existing_sidecar,
     is_within_destinations,
     normalize_language_code,
@@ -264,3 +268,100 @@ def test_determine_needed_languages_skips_only_non_forced_safe_text() -> None:
     assert len(skipped) == 1
     assert skipped[0].language == "en"
     assert skipped[0].status == "skipped_embedded"
+
+
+@pytest.mark.parametrize(
+    ("langs", "force", "expected_remaining", "expected_skipped"),
+    [
+        (("en", "pl"), False, ["pl"], ["en"]),
+        (("en", "pl"), True, ["en", "pl"], []),
+        (("EN", " "), False, [], ["en"]),
+    ],
+)
+def test_check_sidecars_for_languages(
+    tmp_path: Path,
+    langs: tuple[str, ...],
+    force: bool,
+    expected_remaining: list[str],
+    expected_skipped: list[str],
+) -> None:
+    video = tmp_path / "Movie.2024.mkv"
+    video.write_bytes(b"v")
+    (tmp_path / "Movie.2024.en.srt").write_text("hi", encoding="utf-8")
+
+    remaining, skipped = check_sidecars_for_languages(str(video), langs, force=force)
+    assert remaining == expected_remaining
+    assert [r.language for r in skipped] == expected_skipped
+    assert all(r.status == "skipped_sidecar" for r in skipped)
+
+
+@pytest.mark.parametrize(
+    ("candidate_langs", "force", "expected_needed", "expected_skipped"),
+    [
+        (["en", "pl"], False, ["pl"], ["en"]),
+        (["en", "pl"], True, ["en", "pl"], []),
+    ],
+)
+def test_filter_embedded_languages(
+    candidate_langs: list[str],
+    force: bool,
+    expected_needed: list[str],
+    expected_skipped: list[str],
+) -> None:
+    info = VideoMediaInfo(
+        path="/nonexistent/movie.mkv",
+        title="Movie",
+        embedded_tracks=(
+            SubtitleTrack(codec="subrip", language="en", forced=False),
+            SubtitleTrack(codec="subrip", language="pl", forced=True),
+        ),
+    )
+    needed, skipped = filter_embedded_languages(info, candidate_langs, force=force)
+    assert needed == expected_needed
+    assert [r.language for r in skipped] == expected_skipped
+    assert all(r.status == "skipped_embedded" for r in skipped)
+
+
+@pytest.mark.parametrize(
+    ("need_os", "need_napi", "expect_os_call", "expect_napi_call"),
+    [
+        (True, False, True, False),
+        (True, True, True, True),
+        (False, True, False, True),
+        (False, False, False, False),
+    ],
+)
+def test_enrich_video_hashes_computes_only_requested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    need_os: bool,
+    need_napi: bool,
+    expect_os_call: bool,
+    expect_napi_call: bool,
+) -> None:
+    video = tmp_path / "Movie.2024.mkv"
+    video.write_bytes(b"video-bytes")
+    calls: list[str] = []
+
+    def fake_os(path: str) -> tuple[str, int]:
+        calls.append("os")
+        return "oshash123", 11
+
+    def fake_napi(path: str) -> str:
+        calls.append("napi")
+        return "napihash456"
+
+    monkeypatch.setattr(subs_media, "compute_opensubtitles_hash", fake_os)
+    monkeypatch.setattr(subs_media, "compute_napiprojekt_hash", fake_napi)
+
+    base = VideoMediaInfo(path=str(video), title="Movie")
+    enriched = enrich_video_hashes(base, need_os_hash=need_os, need_napi_hash=need_napi)
+    expected_calls = []
+    if expect_os_call:
+        expected_calls.append("os")
+    if expect_napi_call:
+        expected_calls.append("napi")
+    assert calls == expected_calls
+    assert enriched.file_size == 11
+    assert enriched.os_hash == ("oshash123" if expect_os_call else "")
+    assert enriched.napi_hash == ("napihash456" if expect_napi_call else "")

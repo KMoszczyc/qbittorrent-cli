@@ -8,6 +8,7 @@ import os
 import re
 import struct
 import subprocess
+from dataclasses import replace
 
 from qbit_cli.models import (
     Destination,
@@ -451,32 +452,55 @@ def find_existing_sidecar(video_path: str, lang: str) -> str | None:
     return None
 
 
-def determine_needed_languages(
-    video: VideoMediaInfo,
+def check_sidecars_for_languages(
+    video_path: str,
     requested_langs: tuple[str, ...],
     *,
     force: bool = False,
 ) -> tuple[list[str], list[SubtitleDownloadResult]]:
-    """Determine which languages need downloading vs can be skipped."""
-    needed: list[str] = []
+    """Separate languages with existing sidecars from those still needing inspection."""
+    remaining: list[str] = []
     skipped: list[SubtitleDownloadResult] = []
     for raw_lang in requested_langs:
         lang = normalize_language_code(raw_lang)
         if not lang:
             continue
         if force:
-            needed.append(lang)
+            remaining.append(lang)
             continue
-        existing = find_existing_sidecar(video.path, lang)
+        existing = find_existing_sidecar(video_path, lang)
         if existing is not None:
             skipped.append(
                 SubtitleDownloadResult(
-                    video_path=video.path,
+                    video_path=video_path,
                     language=lang,
                     status="skipped_sidecar",
                     saved_path=existing,
                 )
             )
+            continue
+        remaining.append(lang)
+    return remaining, skipped
+
+
+def filter_embedded_languages(
+    video: VideoMediaInfo,
+    candidate_langs: list[str] | tuple[str, ...],
+    *,
+    force: bool = False,
+) -> tuple[list[str], list[SubtitleDownloadResult]]:
+    """Filter out languages already covered by safe non-forced embedded text tracks."""
+    if force:
+        return [
+            lang
+            for raw_lang in candidate_langs
+            if (lang := normalize_language_code(raw_lang))
+        ], []
+    needed: list[str] = []
+    skipped: list[SubtitleDownloadResult] = []
+    for raw_lang in candidate_langs:
+        lang = normalize_language_code(raw_lang)
+        if not lang:
             continue
         has_safe_embedded = any(
             track.language == lang and not track.forced and track.is_safe_text
@@ -493,3 +517,38 @@ def determine_needed_languages(
             continue
         needed.append(lang)
     return needed, skipped
+
+
+def determine_needed_languages(
+    video: VideoMediaInfo,
+    requested_langs: tuple[str, ...],
+    *,
+    force: bool = False,
+) -> tuple[list[str], list[SubtitleDownloadResult]]:
+    """Determine which languages need downloading vs can be skipped."""
+    remaining, sidecar_skipped = check_sidecars_for_languages(
+        video.path, requested_langs, force=force
+    )
+    needed, embedded_skipped = filter_embedded_languages(video, remaining, force=force)
+    return needed, sidecar_skipped + embedded_skipped
+
+
+def enrich_video_hashes(
+    info: VideoMediaInfo,
+    *,
+    need_os_hash: bool = True,
+    need_napi_hash: bool = False,
+) -> VideoMediaInfo:
+    """Compute requested subtitle hashes lazily for an existing video file."""
+    if not os.path.isfile(info.path):
+        return info
+    os_hash = info.os_hash
+    napi_hash = info.napi_hash
+    file_size = info.file_size
+    if need_os_hash and not os_hash:
+        os_hash, file_size = compute_opensubtitles_hash(info.path)
+    elif file_size == 0:
+        file_size = os.path.getsize(info.path)
+    if need_napi_hash and not napi_hash:
+        napi_hash = compute_napiprojekt_hash(info.path)
+    return replace(info, os_hash=os_hash, napi_hash=napi_hash, file_size=file_size)

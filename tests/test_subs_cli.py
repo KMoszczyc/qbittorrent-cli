@@ -114,6 +114,44 @@ def test_print_results_summary_skipped_sidecar_warning(
     assert expected in buf.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("prefix", "expected_line"),
+    [
+        ("", "  SKIP A.mkv [en] (sidecar exists)"),
+        ("[1/3] ", "  [1/3] SKIP A.mkv [en] (sidecar exists)"),
+    ],
+)
+def test_print_results_summary_prefix(prefix: str, expected_line: str) -> None:
+    buf = io.StringIO()
+    print_results_summary(
+        [SubtitleDownloadResult("/m/A.mkv", "en", "skipped_sidecar")],
+        [],
+        file=buf,
+        prefix=prefix,
+    )
+    assert buf.getvalue().strip("\n") == expected_line
+
+
+def test_main_streams_multi_video_progress_without_duplication(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    v1 = tmp_path / "First.2024.mkv"
+    v2 = tmp_path / "Second.2024.mkv"
+    v1.write_bytes(b"1")
+    v2.write_bytes(b"2")
+    rc = main(
+        "http://127.0.0.1:8085",
+        _DESTS,
+        [str(v1), str(v2), "--dry-run", "--no-plex"],
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert out.count("[1/2] WOULD DOWNLOAD First.2024.mkv [en]") == 1
+    assert out.count("[1/2] WOULD DOWNLOAD First.2024.mkv [pl]") == 1
+    assert out.count("[2/2] WOULD DOWNLOAD Second.2024.mkv [en]") == 1
+    assert out.count("[2/2] WOULD DOWNLOAD Second.2024.mkv [pl]") == 1
+
+
 def test_run_hook_skips_outside_destinations(tmp_path: Path) -> None:
     from qbit_cli.config import SubsConfig
 
