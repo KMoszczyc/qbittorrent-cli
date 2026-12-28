@@ -121,9 +121,34 @@ def test_napiprojekt_provider_caches_xml_base64_and_handles_missing() -> None:
     assert cands[0].match_tier == "hash"
     assert provider.download(cands[0], video) == sub_bytes
     assert len(opener.requests) == 1
+    body = opener.requests[0].data or b""
+    assert b"mode=1" in body
+    assert b"downloaded_subtitles_txt=1" in body
+
+    no_status_xml = (
+        f"<result><subtitles><content>{b64}</content></subtitles></result>"
+    ).encode("utf-8")
+    no_status_cands = NapiProjektProvider(opener=_FakeOpener([no_status_xml])).search(
+        video, "pl"
+    )
+    assert len(no_status_cands) == 1
+
+    status_o_xml = (
+        f"<result><status>O</status>"
+        f"<subtitles><content>{b64}</content></subtitles></result>"
+    ).encode("utf-8")
+    assert (
+        len(NapiProjektProvider(opener=_FakeOpener([status_o_xml])).search(video, "pl"))
+        == 1
+    )
 
     neg_opener = _FakeOpener([b"<result><status>0</status></result>"])
     assert NapiProjektProvider(opener=neg_opener).search(video, "pl") == []
+
+    miss_opener = _FakeOpener(
+        [b"<result><response_time>0.011 s.</response_time></result>"]
+    )
+    assert NapiProjektProvider(opener=miss_opener).search(video, "pl") == []
 
 
 def test_subdl_provider_search_fallback_and_zip_cache() -> None:

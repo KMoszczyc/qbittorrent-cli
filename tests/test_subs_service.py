@@ -256,10 +256,19 @@ def test_check_napiprojekt_subdl_opensubtitles_plex(tmp_path: Path) -> None:
 
     assert (
         check_napiprojekt(
+            opener=_FakeOpener(
+                [b"<result><response_time>0.011 s.</response_time></result>"]
+            )
+        ).status
+        == "ok"
+    )
+    assert (
+        check_napiprojekt(
             opener=_FakeOpener([b"<result><status>0</status></result>"])
         ).status
         == "ok"
     )
+    assert check_napiprojekt(opener=_FakeOpener([b"<other/>"])).status == "error"
     assert check_napiprojekt(opener=_FakeOpener([b"<result/>"])).status == "error"
 
     assert check_subdl(SubsConfig()).status == "skip"
@@ -308,6 +317,8 @@ def test_check_napiprojekt_subdl_opensubtitles_plex(tmp_path: Path) -> None:
     assert os_login.status == "ok"
     assert "login valid" in os_login.detail
 
+    import io
+
     os_err = check_opensubtitles(
         SubsConfig(opensubtitles_api_key="bad"),
         opener=_FakeOpener(
@@ -316,6 +327,24 @@ def test_check_napiprojekt_subdl_opensubtitles_plex(tmp_path: Path) -> None:
     )
     assert os_err.status == "error"
     assert "401" in os_err.detail
+
+    os_403 = check_opensubtitles(
+        SubsConfig(opensubtitles_api_key="bad33"),
+        opener=_FakeOpener(
+            [
+                urllib.error.HTTPError(
+                    "https://api",
+                    403,
+                    "Forbidden",
+                    {},
+                    io.BytesIO(b'{"message":"You cannot consume this service"}'),
+                )
+            ]
+        ),
+    )
+    assert os_403.status == "error"
+    assert "403" in os_403.detail
+    assert "You cannot consume this service" in os_403.detail
 
     assert check_plex(SubsConfig()).status == "skip"
     plex = MagicMock()
@@ -339,3 +368,35 @@ def test_check_napiprojekt_subdl_opensubtitles_plex(tmp_path: Path) -> None:
         "OpenSubtitles",
         "Plex",
     ]
+
+
+@pytest.mark.parametrize(
+    ("code", "reason", "body", "expected"),
+    [
+        (
+            403,
+            "Forbidden",
+            b'{"message":"You cannot consume this service"}',
+            "HTTP 403: You cannot consume this service",
+        ),
+        (400, "Bad Request", b'{"error":"bad key"}', "HTTP 400: bad key"),
+        (
+            500,
+            "Internal Error",
+            b"plain failure\nline 2",
+            "HTTP 500: plain failure line 2",
+        ),
+        (401, "Unauthorized", None, "HTTP 401: Unauthorized"),
+    ],
+)
+def test_format_http_error(
+    code: int, reason: str, body: bytes | None, expected: str
+) -> None:
+    import io
+    import urllib.error
+
+    from qbit_cli.subs_service import _format_http_error
+
+    fp = io.BytesIO(body) if body is not None else None
+    exc = urllib.error.HTTPError("https://example", code, reason, {}, fp)
+    assert _format_http_error(exc) == expected

@@ -341,6 +341,28 @@ def _http_read(opener, req: urllib.request.Request, timeout: float) -> bytes:
         return resp.read()
 
 
+def _format_http_error(exc: urllib.error.HTTPError) -> str:
+    body = ""
+    try:
+        if exc.fp is not None:
+            body = exc.read().decode("utf-8", errors="replace").strip()
+    except (OSError, AttributeError):
+        body = ""
+    if body:
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            msg = str(parsed.get("message") or parsed.get("error") or "").strip()
+            if msg:
+                return f"HTTP {exc.code}: {msg}"
+        single_line = " ".join(body.split())
+        if single_line:
+            return f"HTTP {exc.code}: {single_line[:120]}"
+    return f"HTTP {exc.code}: {exc.reason}"
+
+
 def check_qbit(client: QBitClient) -> CheckResult:
     """Verify qBittorrent WebUI connectivity and completion hook status."""
     try:
@@ -387,9 +409,10 @@ def check_napiprojekt(opener=None, timeout: float = 10.0) -> CheckResult:
         {
             "downloaded_subtitles_id": "0" * 32,
             "downloaded_subtitles_lang": "PL",
-            "client": "NapiProjekt",
-            "client_ver": "2.2.0.2399",
-            "mode": "17",
+            "downloaded_subtitles_txt": "1",
+            "client": "NapiProjektPython",
+            "client_ver": "0.1",
+            "mode": "1",
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -401,7 +424,11 @@ def check_napiprojekt(opener=None, timeout: float = 10.0) -> CheckResult:
     try:
         raw = _http_read(opener, req, timeout)
         root = ET.fromstring(raw)
-        if root.find("status") is None:
+        is_valid_result = root.tag == "result" and any(
+            root.find(tag) is not None
+            for tag in ("response_time", "status", "subtitles")
+        )
+        if not is_valid_result:
             return CheckResult("NapiProjekt", "error", "unexpected XML response")
         return CheckResult("NapiProjekt", "ok", "reachable (keyless PL)")
     except (urllib.error.URLError, OSError, ET.ParseError, ValueError) as exc:
@@ -437,7 +464,7 @@ def check_subdl(
             return CheckResult("SubDL", "error", reason)
         return CheckResult("SubDL", "ok", "API key valid")
     except urllib.error.HTTPError as exc:
-        return CheckResult("SubDL", "error", f"HTTP {exc.code}: {exc.reason}")
+        return CheckResult("SubDL", "error", _format_http_error(exc))
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
         return CheckResult("SubDL", "error", str(exc))
 
@@ -482,7 +509,7 @@ def check_opensubtitles(
             return CheckResult("OpenSubtitles", "ok", "API key & login valid")
         return CheckResult("OpenSubtitles", "ok", "API key valid (anonymous/dev mode)")
     except urllib.error.HTTPError as exc:
-        return CheckResult("OpenSubtitles", "error", f"HTTP {exc.code}: {exc.reason}")
+        return CheckResult("OpenSubtitles", "error", _format_http_error(exc))
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
         return CheckResult("OpenSubtitles", "error", str(exc))
 
@@ -501,7 +528,7 @@ def check_plex(
     try:
         sections = client.get_sections()
     except urllib.error.HTTPError as exc:
-        return CheckResult("Plex", "error", f"HTTP {exc.code}: {exc.reason}")
+        return CheckResult("Plex", "error", _format_http_error(exc))
     except (urllib.error.URLError, OSError, ET.ParseError, ValueError) as exc:
         return CheckResult("Plex", "error", str(exc))
     if not sections:

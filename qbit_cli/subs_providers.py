@@ -24,7 +24,7 @@ NAPIPROJEKT_URL = "http://www.napiprojekt.pl/api/api-napiprojekt3.php"
 SUBDL_API_URL = "https://api.subdl.com/api/v1/subtitles"
 SUBDL_DL_BASE = "https://dl.subdl.com"
 OPENSUBTITLES_API_BASE = "https://api.opensubtitles.com"
-OPENSUBTITLES_USER_AGENT = "qbit-cli-qsubs v1.0"
+OPENSUBTITLES_USER_AGENT = "qsubs v1.0"
 _TOKEN_TTL_SECONDS = 23 * 3600
 
 
@@ -143,9 +143,10 @@ class NapiProjektProvider:
             {
                 "downloaded_subtitles_id": napi_hash,
                 "downloaded_subtitles_lang": "PL",
-                "client": "NapiProjekt",
-                "client_ver": "2.2.0.2399",
-                "mode": "17",
+                "downloaded_subtitles_txt": "1",
+                "client": "NapiProjektPython",
+                "client_ver": "0.1",
+                "mode": "1",
             }
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -160,7 +161,7 @@ class NapiProjektProvider:
         status_txt = (
             (status_el.text or "").strip().lower() if status_el is not None else ""
         )
-        if status_txt not in {"1", "success"}:
+        if status_txt in {"0", "failed", "error"}:
             return None
         content_el = root.find(".//subtitles/content")
         if content_el is None or not (content_el.text or "").strip():
