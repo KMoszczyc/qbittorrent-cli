@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import datetime, timezone
 
 from qbit_cli.client import QBitClient
 from qbit_cli.config import SubsConfig, default_log_path
 from qbit_cli.models import (
+    CheckResult,
     SubtitleCandidate,
     SubtitleDownloadResult,
     TorrentInfo,
@@ -23,6 +29,11 @@ from qbit_cli.subs_media import (
     parse_video_metadata,
 )
 from qbit_cli.subs_providers import (
+    NAPIPROJEKT_URL,
+    OPENSUBTITLES_API_BASE,
+    OPENSUBTITLES_USER_AGENT,
+    SUBDL_API_URL,
+    OpenSubtitlesProvider,
     SubtitleProvider,
     build_providers,
     score_candidate,
@@ -322,3 +333,197 @@ def process_videos(
             warnings.extend(plex_warnings)
 
     return results, warnings
+
+
+def _http_read(opener, req: urllib.request.Request, timeout: float) -> bytes:
+    active_opener = opener or urllib.request.build_opener()
+    with active_opener.open(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def check_qbit(client: QBitClient) -> CheckResult:
+    """Verify qBittorrent WebUI connectivity and completion hook status."""
+    try:
+        prefs = client.get_preferences()
+    except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError) as exc:
+        return CheckResult("qBittorrent", "error", str(exc))
+    enabled = bool(prefs.get("autorun_enabled"))
+    program = str(prefs.get("autorun_program") or "")
+    if enabled and "qsubs.sh" in program:
+        return CheckResult("qBittorrent", "ok", "reachable, completion hook active")
+    return CheckResult("qBittorrent", "ok", "reachable (completion hook not installed)")
+
+
+def check_ffprobe(ffprobe_bin: str = "ffprobe") -> CheckResult:
+    """Verify ffprobe availability for smart VOBSUB/PGS detection."""
+    try:
+        proc = subprocess.run(
+            [ffprobe_bin, "-version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return CheckResult(
+            "ffprobe",
+            "warn",
+            "not found (install ffmpeg for smart VOBSUB/PGS detection)",
+        )
+    if proc.returncode != 0:
+        return CheckResult(
+            "ffprobe",
+            "warn",
+            "not found (install ffmpeg for smart VOBSUB/PGS detection)",
+        )
+    first_line = (proc.stdout or "").strip().splitlines()
+    detail = first_line[0] if first_line else "available"
+    return CheckResult("ffprobe", "ok", detail)
+
+
+def check_napiprojekt(opener=None, timeout: float = 10.0) -> CheckResult:
+    """Verify NapiProjekt XML v3 endpoint reachability without downloading subs."""
+    payload = urllib.parse.urlencode(
+        {
+            "downloaded_subtitles_id": "0" * 32,
+            "downloaded_subtitles_lang": "PL",
+            "client": "NapiProjekt",
+            "client_ver": "2.2.0.2399",
+            "mode": "17",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        NAPIPROJEKT_URL,
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        raw = _http_read(opener, req, timeout)
+        root = ET.fromstring(raw)
+        if root.find("status") is None:
+            return CheckResult("NapiProjekt", "error", "unexpected XML response")
+        return CheckResult("NapiProjekt", "ok", "reachable (keyless PL)")
+    except (urllib.error.URLError, OSError, ET.ParseError, ValueError) as exc:
+        return CheckResult("NapiProjekt", "error", str(exc))
+
+
+def check_subdl(
+    config: SubsConfig,
+    opener=None,
+    timeout: float = 10.0,
+) -> CheckResult:
+    """Verify SubDL API key via a lightweight search (no zip download)."""
+    if not config.subdl_api_key:
+        return CheckResult("SubDL", "skip", "not configured")
+    query = urllib.parse.urlencode(
+        {
+            "api_key": config.subdl_api_key,
+            "film_name": "Matrix",
+            "year": 1999,
+            "type": "movie",
+            "languages": "EN",
+            "subs_per_page": 1,
+        }
+    )
+    req = urllib.request.Request(f"{SUBDL_API_URL}?{query}", method="GET")
+    try:
+        raw = _http_read(opener, req, timeout)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            return CheckResult("SubDL", "error", "unexpected JSON response")
+        if payload.get("status") is False:
+            reason = str(payload.get("error") or "status=false")
+            return CheckResult("SubDL", "error", reason)
+        return CheckResult("SubDL", "ok", "API key valid")
+    except urllib.error.HTTPError as exc:
+        return CheckResult("SubDL", "error", f"HTTP {exc.code}: {exc.reason}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        return CheckResult("SubDL", "error", str(exc))
+
+
+def check_opensubtitles(
+    config: SubsConfig,
+    opener=None,
+    timeout: float = 10.0,
+    token_cache_path: str | None = None,
+) -> CheckResult:
+    """Verify OpenSubtitles API key and optional account login without downloads."""
+    if not config.opensubtitles_api_key:
+        return CheckResult("OpenSubtitles", "skip", "not configured")
+    query = urllib.parse.urlencode({"query": "Matrix", "year": 1999, "languages": "en"})
+    headers = {
+        "Api-Key": config.opensubtitles_api_key,
+        "User-Agent": OPENSUBTITLES_USER_AGENT,
+        "Accept": "application/json",
+    }
+    req = urllib.request.Request(
+        f"{OPENSUBTITLES_API_BASE}/api/v1/subtitles?{query}",
+        method="GET",
+        headers=headers,
+    )
+    try:
+        raw = _http_read(opener, req, timeout)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict) or "data" not in payload:
+            return CheckResult("OpenSubtitles", "error", "unexpected JSON response")
+        if config.opensubtitles_username and config.opensubtitles_password:
+            provider = OpenSubtitlesProvider(
+                api_key=config.opensubtitles_api_key,
+                username=config.opensubtitles_username,
+                password=config.opensubtitles_password,
+                token_cache_path=token_cache_path,
+                timeout=timeout,
+                opener=opener,
+            )
+            token, _ = provider._login()
+            if not token:
+                return CheckResult("OpenSubtitles", "error", "login returned no token")
+            return CheckResult("OpenSubtitles", "ok", "API key & login valid")
+        return CheckResult("OpenSubtitles", "ok", "API key valid (anonymous/dev mode)")
+    except urllib.error.HTTPError as exc:
+        return CheckResult("OpenSubtitles", "error", f"HTTP {exc.code}: {exc.reason}")
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        return CheckResult("OpenSubtitles", "error", str(exc))
+
+
+def check_plex(
+    config: SubsConfig,
+    plex_client: PlexClient | None = None,
+    opener=None,
+) -> CheckResult:
+    """Verify Plex server connectivity, token, and discovered library sections."""
+    if not config.plex_token:
+        return CheckResult("Plex", "skip", "not configured")
+    client = plex_client or PlexClient(
+        config.plex_url, config.plex_token, opener=opener
+    )
+    try:
+        sections = client.get_sections()
+    except urllib.error.HTTPError as exc:
+        return CheckResult("Plex", "error", f"HTTP {exc.code}: {exc.reason}")
+    except (urllib.error.URLError, OSError, ET.ParseError, ValueError) as exc:
+        return CheckResult("Plex", "error", str(exc))
+    if not sections:
+        return CheckResult("Plex", "warn", "connected, but 0 library sections found")
+    return CheckResult("Plex", "ok", f"{len(sections)} library section(s) found")
+
+
+def run_connectivity_checks(
+    config: SubsConfig,
+    qbit_client: QBitClient,
+    *,
+    ffprobe_bin: str = "ffprobe",
+    plex_client: PlexClient | None = None,
+    opener=None,
+    token_cache_path: str | None = None,
+) -> list[CheckResult]:
+    """Run all zero-quota connectivity checks for qsubs integrations."""
+    return [
+        check_qbit(qbit_client),
+        check_ffprobe(ffprobe_bin=ffprobe_bin),
+        check_napiprojekt(opener=opener),
+        check_subdl(config, opener=opener),
+        check_opensubtitles(config, opener=opener, token_cache_path=token_cache_path),
+        check_plex(config, plex_client=plex_client, opener=opener),
+    ]

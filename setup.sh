@@ -70,7 +70,7 @@ if [ "$NO_PROMPTS" -eq 0 ] && [ -t 0 ]; then
     read -r -p "Run 'qsubs --setup' now to configure API keys and Plex token? [Y/n] " ans
     case "${ans:-y}" in
         [Yy]*)
-            python3 "$REPO_DIR/qsubs.sh" --setup
+            python3 "$REPO_DIR/qsubs.sh" --setup --no-test
             ;;
     esac
 
@@ -82,6 +82,9 @@ if [ "$NO_PROMPTS" -eq 0 ] && [ -t 0 ]; then
             ;;
     esac
 fi
+
+echo ""
+python3 "$REPO_DIR/qsubs.sh" test || true
 
 if [ "$NEED_RELOAD" -eq 1 ]; then
     echo ""

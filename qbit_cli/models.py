@@ -454,3 +454,12 @@ class SubtitleDownloadResult:
     hearing_impaired: bool = False
     warning: str = ""
     error: str = ""
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Outcome of a single connectivity or dependency check."""
+
+    name: str
+    status: str  # "ok", "skip", "warn", "error"
+    detail: str = ""

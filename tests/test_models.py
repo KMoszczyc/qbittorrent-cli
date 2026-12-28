@@ -442,3 +442,9 @@ def test_torrent_info_content_path_and_subtitle_models() -> None:
         video_path="/m.mkv", language="en", status="downloaded", provider="subdl"
     )
     assert res.status == "downloaded"
+
+    from qbit_cli.models import CheckResult
+
+    chk = CheckResult(name="Plex", status="ok", detail="2 library section(s) found")
+    assert chk.name == "Plex"
+    assert chk.status == "ok"

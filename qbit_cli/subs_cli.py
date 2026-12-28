@@ -18,6 +18,7 @@ from qbit_cli.config import (
     save_config,
 )
 from qbit_cli.models import (
+    CheckResult,
     Destination,
     SubtitleCandidate,
     SubtitleDownloadResult,
@@ -31,6 +32,7 @@ from qbit_cli.subs_service import (
     install_qbit_hook,
     process_videos,
     resolve_torrent_content_path,
+    run_connectivity_checks,
 )
 from qbit_cli.utils import filter_torrents_by_query, parse_destinations, sort_torrents
 
@@ -96,6 +98,16 @@ def build_subs_parser() -> argparse.ArgumentParser:
         help="Configure qBittorrent autorun_program via WebUI API.",
     )
     parser.add_argument(
+        "--test",
+        action="store_true",
+        help="Test connectivity to qBittorrent, ffprobe, subtitle APIs, and Plex.",
+    )
+    parser.add_argument(
+        "--no-test",
+        action="store_true",
+        help="Skip automatic API checks after --setup.",
+    )
+    parser.add_argument(
         "--config",
         default=None,
         help=f"Override config file path (default: {default_config_path()}).",
@@ -113,9 +125,35 @@ def _prompt_with_default(label: str, current: str, *, secret: bool = False) -> s
     return val if val else current
 
 
+def print_check_results(checks: list[CheckResult], *, file=None) -> None:
+    """Print formatted connectivity check outcomes."""
+    stream = sys.stdout if file is None else file
+    labels = {
+        "ok": "OK  ",
+        "skip": "SKIP",
+        "warn": "WARN",
+        "error": "FAIL",
+    }
+    for item in checks:
+        label = labels.get(item.status, item.status.upper())
+        detail = f" — {item.detail}" if item.detail else ""
+        print(f"  {label}  {item.name}{detail}", file=stream)
+
+
+def run_test(client: QBitClient, config: SubsConfig) -> int:
+    """Run zero-quota connectivity checks against all qsubs integrations."""
+    print("Testing qsubs integrations...")
+    checks = run_connectivity_checks(config, client)
+    print_check_results(checks)
+    return 1 if any(c.status == "error" for c in checks) else 0
+
+
 def run_setup(
     config_path: str | None = None,
     script_path: str = "qsubs.sh",
+    *,
+    client: QBitClient | None = None,
+    auto_test: bool = True,
 ) -> int:
     """Interactively collect provider API keys and Plex credentials."""
     existing = load_config(config_path)
@@ -167,6 +205,9 @@ def run_setup(
     print(f"\nSaved config to {saved}")
     print(f"Manual qBittorrent hook command:\n  {build_hook_command(script_path)}")
     print("Or run: qsubs --install-hook")
+    if auto_test and client is not None:
+        print()
+        return run_test(client, updated)
     return 0
 
 
@@ -386,9 +427,16 @@ def main(
 
     try:
         if args.setup:
-            return run_setup(config_path=args.config, script_path=resolved_script)
+            return run_setup(
+                config_path=args.config,
+                script_path=resolved_script,
+                client=client,
+                auto_test=not args.no_test,
+            )
         if args.install_hook:
             return run_install_hook(client, resolved_script, force=args.force)
+        if args.test or (args.targets == ["test"] and not os.path.exists("test")):
+            return run_test(client, config)
         if args.hook is not None:
             return run_hook(
                 args.hook,

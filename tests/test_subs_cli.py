@@ -104,3 +104,72 @@ def test_main_local_path_dry_run_and_install_hook(tmp_path: Path) -> None:
 
     with patch("qbit_cli.subs_cli.install_qbit_hook", return_value=(True, "cmd")):
         assert main("http://127.0.0.1:8085", _DESTS, ["--install-hook"]) == 0
+
+
+def test_print_check_results_and_run_test_exit_codes() -> None:
+    from qbit_cli.config import SubsConfig
+    from qbit_cli.models import CheckResult
+    from qbit_cli.subs_cli import print_check_results, run_test
+
+    buf = io.StringIO()
+    print_check_results(
+        [
+            CheckResult("qBittorrent", "ok", "reachable"),
+            CheckResult("SubDL", "skip", "not configured"),
+            CheckResult("ffprobe", "warn", "missing"),
+            CheckResult("Plex", "error", "401"),
+        ],
+        file=buf,
+    )
+    text = buf.getvalue()
+    assert "OK" in text
+    assert "SKIP" in text
+    assert "WARN" in text
+    assert "FAIL" in text
+
+    with patch(
+        "qbit_cli.subs_cli.run_connectivity_checks",
+        return_value=[CheckResult("qBittorrent", "ok", "ok")],
+    ):
+        assert run_test(object(), SubsConfig()) == 0  # type: ignore[arg-type]
+
+    with patch(
+        "qbit_cli.subs_cli.run_connectivity_checks",
+        return_value=[CheckResult("Plex", "error", "down")],
+    ):
+        assert run_test(object(), SubsConfig()) == 1  # type: ignore[arg-type]
+
+
+def test_main_test_subcommand_and_setup_auto_test(tmp_path: Path, monkeypatch) -> None:
+    with patch("qbit_cli.subs_cli.run_test", return_value=0) as mock_test:
+        assert main("http://127.0.0.1:8085", _DESTS, ["test"]) == 0
+        mock_test.assert_called_once()
+
+    with patch("qbit_cli.subs_cli.run_test", return_value=0) as mock_test2:
+        assert main("http://127.0.0.1:8085", _DESTS, ["--test"]) == 0
+        mock_test2.assert_called_once()
+
+    cfg_path = str(tmp_path / "config.json")
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr("getpass.getpass", lambda _: "")
+    with patch("qbit_cli.subs_cli.run_test", return_value=0) as mock_auto:
+        assert (
+            main(
+                "http://127.0.0.1:8085",
+                _DESTS,
+                ["--setup", "--config", cfg_path],
+            )
+            == 0
+        )
+        mock_auto.assert_called_once()
+
+    with patch("qbit_cli.subs_cli.run_test", return_value=0) as mock_skip:
+        assert (
+            main(
+                "http://127.0.0.1:8085",
+                _DESTS,
+                ["--setup", "--no-test", "--config", cfg_path],
+            )
+            == 0
+        )
+        mock_skip.assert_not_called()

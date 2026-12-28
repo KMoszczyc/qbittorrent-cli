@@ -144,6 +144,9 @@ qsubs --setup
 
 # Auto-configure qBittorrent "Run external program on torrent finished" hook
 qsubs --install-hook
+
+# Test connectivity to qBittorrent, ffprobe, subtitle APIs, and Plex (zero download quota used)
+qsubs test
 ```
 
 Environment variable overrides are also supported: `QSUBS_OPENSUBTITLES_API_KEY`, `QSUBS_OPENSUBTITLES_USER`, `QSUBS_OPENSUBTITLES_PASS`, `QSUBS_SUBDL_API_KEY`, `QSUBS_PLEX_URL`, `QSUBS_PLEX_TOKEN`, `QSUBS_LANGUAGES`, and `QSUBS_LOG_PATH`.

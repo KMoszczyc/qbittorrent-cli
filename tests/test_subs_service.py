@@ -168,3 +168,174 @@ def test_process_videos_dry_run_and_pick_callback_skip(tmp_path: Path) -> None:
     )
     assert pick_results[0].status == "not_found"
     assert pick_results[0].warning == "skipped by user"
+
+
+class _BytesResp:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return self._payload
+
+    def __enter__(self) -> _BytesResp:
+        return self
+
+    def __exit__(self, *args) -> None:
+        return None
+
+
+class _FakeOpener:
+    def __init__(self, responses: list[bytes | Exception]) -> None:
+        self._responses = list(responses)
+
+    def open(self, req, timeout: float = 10.0) -> _BytesResp:
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _BytesResp(item)
+
+
+@pytest.mark.parametrize(
+    ("prefs", "expected_status", "expected_substr"),
+    [
+        (
+            {
+                "autorun_enabled": True,
+                "autorun_program": 'python3 "/x/qsubs.sh" --hook "%F"',
+            },
+            "ok",
+            "hook active",
+        ),
+        ({"autorun_enabled": False, "autorun_program": ""}, "ok", "not installed"),
+    ],
+)
+def test_check_qbit_states(
+    prefs: dict, expected_status: str, expected_substr: str
+) -> None:
+    from qbit_cli.subs_service import check_qbit
+
+    client = MagicMock()
+    client.get_preferences.return_value = prefs
+    res = check_qbit(client)
+    assert res.status == expected_status
+    assert expected_substr in res.detail
+
+    client.get_preferences.side_effect = OSError("refused")
+    assert check_qbit(client).status == "error"
+
+
+def test_check_ffprobe_ok_and_missing() -> None:
+    import subprocess
+    from unittest.mock import patch
+
+    from qbit_cli.subs_service import check_ffprobe
+
+    proc = subprocess.CompletedProcess(
+        args=["ffprobe"], returncode=0, stdout="ffprobe version 6.1\n", stderr=""
+    )
+    with patch("subprocess.run", return_value=proc):
+        res = check_ffprobe()
+    assert res.status == "ok"
+    assert "6.1" in res.detail
+
+    with patch("subprocess.run", side_effect=FileNotFoundError):
+        assert check_ffprobe().status == "warn"
+
+
+def test_check_napiprojekt_subdl_opensubtitles_plex(tmp_path: Path) -> None:
+    import json
+    import urllib.error
+
+    from qbit_cli.subs_service import (
+        check_napiprojekt,
+        check_opensubtitles,
+        check_plex,
+        check_subdl,
+        run_connectivity_checks,
+    )
+
+    assert (
+        check_napiprojekt(
+            opener=_FakeOpener([b"<result><status>0</status></result>"])
+        ).status
+        == "ok"
+    )
+    assert check_napiprojekt(opener=_FakeOpener([b"<result/>"])).status == "error"
+
+    assert check_subdl(SubsConfig()).status == "skip"
+    assert (
+        check_subdl(
+            SubsConfig(subdl_api_key="k"),
+            opener=_FakeOpener(
+                [json.dumps({"status": True, "subtitles": []}).encode()]
+            ),
+        ).status
+        == "ok"
+    )
+    bad_subdl = check_subdl(
+        SubsConfig(subdl_api_key="bad"),
+        opener=_FakeOpener(
+            [json.dumps({"status": False, "error": "Invalid API key"}).encode()]
+        ),
+    )
+    assert bad_subdl.status == "error"
+    assert "Invalid API key" in bad_subdl.detail
+
+    assert check_opensubtitles(SubsConfig()).status == "skip"
+    os_anon = check_opensubtitles(
+        SubsConfig(opensubtitles_api_key="k"),
+        opener=_FakeOpener([json.dumps({"data": []}).encode()]),
+    )
+    assert os_anon.status == "ok"
+    assert "anonymous" in os_anon.detail
+
+    os_login = check_opensubtitles(
+        SubsConfig(
+            opensubtitles_api_key="k",
+            opensubtitles_username="u",
+            opensubtitles_password="p",
+        ),
+        opener=_FakeOpener(
+            [
+                json.dumps({"data": []}).encode(),
+                json.dumps(
+                    {"token": "jwt-1", "base_url": "api.opensubtitles.com"}
+                ).encode(),
+            ]
+        ),
+        token_cache_path=str(tmp_path / "tok.json"),
+    )
+    assert os_login.status == "ok"
+    assert "login valid" in os_login.detail
+
+    os_err = check_opensubtitles(
+        SubsConfig(opensubtitles_api_key="bad"),
+        opener=_FakeOpener(
+            [urllib.error.HTTPError("https://api", 401, "Unauthorized", {}, None)]
+        ),
+    )
+    assert os_err.status == "error"
+    assert "401" in os_err.detail
+
+    assert check_plex(SubsConfig()).status == "skip"
+    plex = MagicMock()
+    plex.get_sections.return_value = [("1", "movie", ["/media/plex/Movies"])]
+    assert check_plex(SubsConfig(plex_token="t"), plex_client=plex).status == "ok"
+    plex.get_sections.return_value = []
+    assert check_plex(SubsConfig(plex_token="t"), plex_client=plex).status == "warn"
+
+    qbit = MagicMock()
+    qbit.get_preferences.return_value = {}
+    all_checks = run_connectivity_checks(
+        SubsConfig(),
+        qbit,
+        opener=_FakeOpener([b"<result><status>0</status></result>"]),
+    )
+    assert [c.name for c in all_checks] == [
+        "qBittorrent",
+        "ffprobe",
+        "NapiProjekt",
+        "SubDL",
+        "OpenSubtitles",
+        "Plex",
+    ]
