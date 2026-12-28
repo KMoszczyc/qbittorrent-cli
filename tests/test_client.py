@@ -468,3 +468,22 @@ def test_wait_for_new_torrents_matches_expected_hashes(
         )
         == expected
     )
+
+
+def test_get_and_set_preferences() -> None:
+    client, requests = _make_client(
+        [
+            json.dumps({"autorun_enabled": False, "autorun_program": ""}),
+            "",
+        ]
+    )
+    prefs = client.get_preferences()
+    assert prefs["autorun_enabled"] is False
+    client.set_preferences({"autorun_enabled": True, "autorun_program": "qsubs"})
+    assert requests[0][1].endswith("/api/v2/app/preferences")
+    assert requests[1][1].endswith("/api/v2/app/setPreferences")
+    assert b"autorun_enabled" in (requests[1][2] or b"")
+
+    bad_client, _ = _make_client(["[]"])
+    with pytest.raises(ValueError, match="app/preferences"):
+        bad_client.get_preferences()

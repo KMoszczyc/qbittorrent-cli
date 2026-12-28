@@ -395,3 +395,50 @@ def test_add_torrent_result_from_api(
     assert result.conflict is expected_conflict
     if not expected_ok:
         assert result.reason
+
+
+def test_torrent_info_content_path_and_subtitle_models() -> None:
+    from qbit_cli.models import (
+        SubtitleCandidate,
+        SubtitleDownloadResult,
+        SubtitleTrack,
+        TorrentInfo,
+        VideoMediaInfo,
+    )
+
+    info = TorrentInfo.from_api(
+        {
+            "hash": "abc",
+            "name": "Movie.mkv",
+            "save_path": "/media/plex/Movies",
+            "content_path": "/media/plex/Movies/Movie.mkv",
+        }
+    )
+    assert info.content_path == "/media/plex/Movies/Movie.mkv"
+
+    assert SubtitleTrack(codec="subrip", language="en").is_safe_text is True
+    assert SubtitleTrack(codec="srt", language="pl").is_safe_text is True
+    assert SubtitleTrack(codec="webvtt", language="en").is_safe_text is True
+    assert SubtitleTrack(codec="mov_text", language="en").is_safe_text is True
+    assert SubtitleTrack(codec="dvd_subtitle", language="en").is_safe_text is False
+    assert SubtitleTrack(codec="hdmv_pgs_subtitle", language="pl").is_safe_text is False
+    assert SubtitleTrack(codec="ass", language="en").is_safe_text is False
+
+    movie = VideoMediaInfo(path="/m.mkv", title="M")
+    ep = VideoMediaInfo(path="/s.mkv", title="S", season=1, episode=2)
+    assert movie.is_episode is False
+    assert ep.is_episode is True
+
+    cand = SubtitleCandidate(
+        provider="subdl",
+        language="en",
+        release_name="M.WEB-DL",
+        download_id="id1",
+        extra=(("k", "v"),),
+    )
+    assert cand.extra_dict() == {"k": "v"}
+
+    res = SubtitleDownloadResult(
+        video_path="/m.mkv", language="en", status="downloaded", provider="subdl"
+    )
+    assert res.status == "downloaded"

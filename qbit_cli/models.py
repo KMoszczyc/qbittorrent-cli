@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import email.utils
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 PRIORITY_PROFILES: tuple[str, ...] = ("quality", "remux", "fast", "small")
 DEFAULT_PRIORITY = "quality"
+
+SAFE_TEXT_SUBTITLE_CODECS: frozenset[str] = frozenset(
+    {"subrip", "srt", "webvtt", "mov_text"}
+)
 
 DOWNLOADING_STATES = frozenset(
     {
@@ -149,6 +153,7 @@ class TorrentInfo:
     has_metadata: bool = False
     magnet_uri: str = ""
     infohash_v1: str = ""
+    content_path: str = ""
 
     @classmethod
     def from_api(cls, raw: dict) -> TorrentInfo:
@@ -189,6 +194,7 @@ class TorrentInfo:
             has_metadata=has_metadata,
             magnet_uri=str(raw.get("magnet_uri") or ""),
             infohash_v1=str(raw.get("infohash_v1") or ""),
+            content_path=str(raw.get("content_path") or ""),
         )
 
     @property
@@ -373,3 +379,78 @@ class AddTorrentResult:
                     reason=reason,
                 )
         return cls(ok=False, reason=f"qBittorrent response: {text}")
+
+
+@dataclass(frozen=True)
+class SubtitleTrack:
+    """Embedded subtitle stream metadata reported by ffprobe."""
+
+    codec: str
+    language: str
+    forced: bool = False
+    hearing_impaired: bool = False
+    title: str = ""
+
+    @property
+    def is_safe_text(self) -> bool:
+        """Return True when the track is a plain-text codec safe for direct play."""
+        return self.codec.lower() in SAFE_TEXT_SUBTITLE_CODECS
+
+
+@dataclass(frozen=True)
+class VideoMediaInfo:
+    """Parsed metadata, hashes, and embedded tracks for a video file."""
+
+    path: str
+    title: str
+    year: int | None = None
+    season: int | None = None
+    episode: int | None = None
+    release_group: str = ""
+    traits: ReleaseTraits = field(default_factory=ReleaseTraits)
+    fps: float = 23.976
+    embedded_tracks: tuple[SubtitleTrack, ...] = ()
+    os_hash: str = ""
+    napi_hash: str = ""
+    file_size: int = 0
+
+    @property
+    def is_episode(self) -> bool:
+        """Return True when both season and episode numbers were parsed."""
+        return self.season is not None and self.episode is not None
+
+
+@dataclass(frozen=True)
+class SubtitleCandidate:
+    """Ranked subtitle candidate returned by a subtitle provider."""
+
+    provider: str
+    language: str
+    release_name: str
+    download_id: str
+    match_tier: str = "title"
+    score: int = 0
+    hearing_impaired: bool = False
+    forced: bool = False
+    is_season_pack: bool = False
+    download_count: int = 0
+    extra: tuple[tuple[str, str], ...] = ()
+
+    def extra_dict(self) -> dict[str, str]:
+        """Return provider-specific extra metadata as a plain dictionary."""
+        return dict(self.extra)
+
+
+@dataclass(frozen=True)
+class SubtitleDownloadResult:
+    """Outcome record for a single (video, language) subtitle operation."""
+
+    video_path: str
+    language: str
+    status: str
+    provider: str = ""
+    saved_path: str = ""
+    match_tier: str = ""
+    hearing_impaired: bool = False
+    warning: str = ""
+    error: str = ""

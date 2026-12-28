@@ -118,3 +118,59 @@ qbit two towers -l --filter all
 qbit -l --filter all
 qbit -l --filter downloading -n 10
 ```
+
+## Subtitles (`qsubs`)
+
+`qsubs.sh` is a zero-dependency (pure Python stdlib) subtitle downloader for English and Polish subtitles with Plex auto-refresh and burn-in avoidance for thin clients (e.g. Dell Wyse 5070):
+
+* **Smart codec check (`ffprobe`)**: Skips a language if an external `.srt` sidecar exists or a safe direct-play text track (`subrip`/`srt`/`webvtt`/`mov_text`) is already embedded. Downloads clean UTF-8 `.srt` sidecars when missing or when only bitmap/styled tracks (`vobsub`, `pgs`, `ass`, `ssa`) exist.
+* **Quota-smart providers**:
+  * **Polish (`pl`)**: `NapiProjekt` (MD5 file hash, no key needed) → `SubDL` (50/day free key, zip-cached season packs) → `OpenSubtitles.com` (20/day free account).
+  * **English (`en`)**: Single file → `OpenSubtitles.com` (hash first) → `SubDL`; Multi-episode season packs → `SubDL` first → `OpenSubtitles.com` fallback.
+* **Polish format safety**: Auto-decodes `UTF-8`/`CP1250` and converts `MPL2`, `MicroDVD`, `TMPlayer`, and `WebVTT` to UTF-8 `.srt`.
+* **Plex integration**: Sidecars stay next to the video (`English (SRT External)` / `Polish (SRT External)` in Plex, keeping torrent seeding intact), and Plex receives a partial folder scan + item metadata refresh.
+
+### Setup & Hook
+
+```bash
+chmod +x qsubs.sh
+echo "alias qsubs='$(pwd)/qsubs.sh'" >> ~/.bashrc
+source ~/.bashrc
+
+# Interactive API key & Plex token setup (saved to ~/.config/qbit-cli/config.json with chmod 600)
+qsubs --setup
+
+# Auto-configure qBittorrent "Run external program on torrent finished" hook
+qsubs --install-hook
+```
+
+Environment variable overrides are also supported: `QSUBS_OPENSUBTITLES_API_KEY`, `QSUBS_OPENSUBTITLES_USER`, `QSUBS_OPENSUBTITLES_PASS`, `QSUBS_SUBDL_API_KEY`, `QSUBS_PLEX_URL`, `QSUBS_PLEX_TOKEN`, `QSUBS_LANGUAGES`, and `QSUBS_LOG_PATH`.
+
+Manual qBittorrent hook command (if you prefer pasting it into WebUI *Options → Downloads*):
+
+```bash
+python3 "/path/to/qbittorrent-cli/qsubs.sh" --hook "%F"
+```
+
+### Usage
+
+```bash
+# Pick from completed torrents interactively
+qsubs
+
+# Download subs for matching completed torrent(s)
+qsubs lord of the rings
+qsubs --all
+
+# Download subs directly for a local file or folder
+qsubs /media/plex/Movies/Dune.2024.2160p/
+
+# Preview what would be downloaded without touching providers
+qsubs dune --dry-run
+
+# Interactively choose from ranked candidates (useful if a sub is out of sync)
+qsubs dune -i
+
+# Force re-download or restrict languages
+qsubs dune -l pl -f
+```

@@ -177,6 +177,18 @@ class QBitClient:
             raise ValueError(f"Unexpected torrents/info response: {raw}")
         return [TorrentInfo.from_api(item) for item in payload]
 
+    def get_preferences(self) -> dict:
+        """Fetch application preferences from /api/v2/app/preferences."""
+        raw = self.api_get("/api/v2/app/preferences")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError(f"Unexpected app/preferences response: {raw}")
+        return payload
+
+    def set_preferences(self, prefs: dict) -> None:
+        """Update application preferences via /api/v2/app/setPreferences."""
+        self.api_post("/api/v2/app/setPreferences", {"json": json.dumps(prefs)})
+
     def wait_for_new_torrents(
         self,
         before_hashes: set[str],
