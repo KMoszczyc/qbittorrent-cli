@@ -60,10 +60,10 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr("qbit_cli.client.time.sleep", lambda _: None)
     responses = [
         json.dumps({"id": 7}),
-        json.dumps([{"status": "Running", "total": 1}]),
-        json.dumps([{"status": "Stopped", "total": 1}]),
+        json.dumps({"status": "Running", "results": []}),
         json.dumps(
             {
+                "status": "Stopped",
                 "results": [
                     {
                         "fileName": "Ubuntu.iso",
@@ -74,7 +74,7 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
                         "pubDate": 1735689600,
                         "engineName": "ubuntu_plugin",
                     }
-                ]
+                ],
             }
         ),
         "",
@@ -87,8 +87,14 @@ def test_search_torrents_polls_and_cleans_up(monkeypatch: pytest.MonkeyPatch) ->
     assert results[0].file_name == "Ubuntu.iso"
     assert results[0].pub_date == 1735689600
     assert results[0].engine_name == "ubuntu_plugin"
+    assert recorded[0][1].endswith("/api/v2/search/start")
+    assert b"plugins=enabled" in recorded[0][2]
     urls = [item[1] for item in recorded]
-    assert "limit=500" in urls[3]
+    assert "/api/v2/search/results" in urls[1]
+    assert "offset=0" in urls[1]
+    assert "limit=500" in urls[1]
+    assert "/api/v2/search/results" in urls[2]
+    assert "offset=0" in urls[2]
     assert urls[-2].endswith("/api/v2/search/stop")
     assert urls[-1].endswith("/api/v2/search/delete")
 
@@ -268,31 +274,91 @@ def test_verify_added_torrent_meta_timeout_deletes_dead_entry(
 
 
 @pytest.mark.parametrize(
-    ("max_wait", "statuses", "expected_status_polls"),
+    ("max_wait", "poll_responses", "expected_polls", "expected_count"),
     [
         (
             4.0,
-            [{"status": "Running", "total": 10}] * 20,
+            [
+                {
+                    "status": "Running",
+                    "results": [
+                        {
+                            "fileName": f"Item.{i}.mkv",
+                            "fileSize": 1024,
+                            "nbSeeders": 5,
+                            "nbLeechers": 1,
+                            "fileUrl": f"magnet:?xt={i}",
+                        }
+                        for i in range(10)
+                    ],
+                }
+            ]
+            + [{"status": "Running", "results": []}] * 19,
             4,
+            10,
         ),
         (
             4.0,
-            [{"status": "Running", "total": i + 1} for i in range(30)],
+            [
+                {
+                    "status": "Running",
+                    "results": [
+                        {
+                            "fileName": f"Item.{i}.mkv",
+                            "fileSize": 1024,
+                            "nbSeeders": 5,
+                            "nbLeechers": 1,
+                            "fileUrl": f"magnet:?xt={i}",
+                        }
+                    ],
+                }
+                for i in range(30)
+            ],
+            8,
             8,
         ),
         (
             0.0,
-            [{"status": "Running", "total": 5}] * 11
-            + [{"status": "Stopped", "total": 5}],
+            [
+                {
+                    "status": "Running",
+                    "results": [
+                        {
+                            "fileName": "Seed.0.mkv",
+                            "fileSize": 1024,
+                            "nbSeeders": 5,
+                            "nbLeechers": 1,
+                            "fileUrl": "magnet:?xt=0",
+                        }
+                    ],
+                }
+            ]
+            + [{"status": "Running", "results": []}] * 10
+            + [
+                {
+                    "status": "Stopped",
+                    "results": [
+                        {
+                            "fileName": "Seed.1.mkv",
+                            "fileSize": 2048,
+                            "nbSeeders": 8,
+                            "nbLeechers": 2,
+                            "fileUrl": "magnet:?xt=1",
+                        }
+                    ],
+                }
+            ],
             12,
+            2,
         ),
     ],
 )
 def test_search_torrents_early_stop_and_timeout(
     monkeypatch: pytest.MonkeyPatch,
     max_wait: float,
-    statuses: list[dict],
-    expected_status_polls: int,
+    poll_responses: list[dict],
+    expected_polls: int,
+    expected_count: int,
 ) -> None:
     clock = {"now": 0.0}
 
@@ -303,19 +369,22 @@ def test_search_torrents_early_stop_and_timeout(
     monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: clock["now"])
 
     responses = [json.dumps({"id": 9})]
-    responses.extend(json.dumps([item]) for item in statuses[:expected_status_polls])
-    responses.extend([json.dumps({"results": []}), "", ""])
+    responses.extend(json.dumps(item) for item in poll_responses[:expected_polls])
+    responses.extend(["", ""])
     client, recorded = _make_client(responses)
 
-    client.search_torrents(
+    results = client.search_torrents(
         "dune",
         poll_interval=0.5,
         max_wait=max_wait,
         min_wait=2.0,
         plateau_window=1.0,
     )
-    status_calls = [item[1] for item in recorded if "/api/v2/search/status" in item[1]]
-    assert len(status_calls) == expected_status_polls
+    results_calls = [
+        item[1] for item in recorded if "/api/v2/search/results" in item[1]
+    ]
+    assert len(results_calls) == expected_polls
+    assert len(results) == expected_count
     assert recorded[-2][1].endswith("/api/v2/search/stop")
     assert recorded[-1][1].endswith("/api/v2/search/delete")
 
@@ -487,3 +556,75 @@ def test_get_and_set_preferences() -> None:
     bad_client, _ = _make_client(["[]"])
     with pytest.raises(ValueError, match="app/preferences"):
         bad_client.get_preferences()
+
+
+@pytest.mark.parametrize(
+    ("plugins", "expected_plugins_param", "expected_polls", "expected_names"),
+    [
+        ("enabled", b"plugins=enabled", 6, ["Valid.mkv"]),
+        ("all", b"plugins=all", 6, ["Valid.mkv"]),
+    ],
+)
+def test_search_torrents_filters_plugin_errors_without_early_plateau(
+    monkeypatch: pytest.MonkeyPatch,
+    plugins: str,
+    expected_plugins_param: bytes,
+    expected_polls: int,
+    expected_names: list[str],
+) -> None:
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    monkeypatch.setattr("qbit_cli.client.time.sleep", fake_sleep)
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: clock["now"])
+
+    error_row = {
+        "fileName": "Jackett: api key error!",
+        "fileSize": 0,
+        "nbSeeders": -1,
+        "nbLeechers": 0,
+        "fileUrl": "",
+        "descrLink": "",
+    }
+    valid_row = {
+        "fileName": "Valid.mkv",
+        "fileSize": 1024,
+        "nbSeeders": 25,
+        "nbLeechers": 1,
+        "fileUrl": "magnet:?xt=valid",
+        "descrLink": "",
+    }
+    # Poll 1 (0.5s): only error row arrives -> must NOT trigger plateau at 2.0s.
+    # Poll 2-5 (1.0s-2.5s): nothing new.
+    # Poll 6 (3.0s): valid row arrives and search stops.
+    responses = [
+        json.dumps({"id": 11}),
+        json.dumps({"status": "Running", "results": [error_row]}),
+        json.dumps({"status": "Running", "results": []}),
+        json.dumps({"status": "Running", "results": []}),
+        json.dumps({"status": "Running", "results": []}),
+        json.dumps({"status": "Running", "results": []}),
+        json.dumps({"status": "Stopped", "results": [valid_row]}),
+        "",
+        "",
+    ]
+    client, recorded = _make_client(responses)
+    results = client.search_torrents(
+        "test",
+        poll_interval=0.5,
+        max_wait=10.0,
+        min_wait=2.0,
+        plateau_window=1.0,
+        plugins=plugins,
+    )
+    assert expected_plugins_param in recorded[0][2]
+    results_calls = [
+        item[1] for item in recorded if "/api/v2/search/results" in item[1]
+    ]
+    assert len(results_calls) == expected_polls
+    assert "offset=0" in results_calls[0]
+    assert "offset=1" in results_calls[1]
+    assert "offset=1" in results_calls[5]
+    assert [r.file_name for r in results] == expected_names

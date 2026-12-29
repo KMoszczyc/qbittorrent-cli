@@ -7,7 +7,11 @@ import json
 import sys
 import urllib.error
 
-from qbit_cli.client import DEFAULT_SEARCH_TIMEOUT, QBitClient
+from qbit_cli.client import (
+    DEFAULT_SEARCH_PLUGINS,
+    DEFAULT_SEARCH_TIMEOUT,
+    QBitClient,
+)
 from qbit_cli.display import print_search_table, print_torrents_table, watch_torrents
 from qbit_cli.models import (
     PRIORITY_PROFILES,
@@ -27,6 +31,7 @@ from qbit_cli.utils import (
     find_torrent_by_hash,
     probe_existing_torrent,
     fmt_size,
+    fold_diacritics,
     infer_auto_destination,
     is_torrent_link,
     normalize_torrent_link,
@@ -76,6 +81,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--remux",
         action="store_true",
         help="Shorthand for --priority remux (40-100 GB lossless remuxes)",
+    )
+    parser.add_argument(
+        "--plugins",
+        default=DEFAULT_SEARCH_PLUGINS,
+        metavar="PLUGINS",
+        help=(
+            "Search plugins to query: 'enabled' (default, matches WebUI), "
+            "'all', or comma-separated plugin names"
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -342,24 +356,36 @@ def run_search(
     remux: bool = False,
     priority: str | None = None,
     search_timeout: float = DEFAULT_SEARCH_TIMEOUT,
+    plugins: str = DEFAULT_SEARCH_PLUGINS,
 ) -> int:
     """Search torrents, run auto-selection or interactive table, verify, and watch."""
     mode = resolve_priority(priority, remux)
     print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
-    raw_results = client.search_torrents(query, max_wait=search_timeout)
+    effective_query = query
+    raw_results = client.search_torrents(
+        query, max_wait=search_timeout, plugins=plugins
+    )
+    if not raw_results:
+        folded_query = fold_diacritics(query)
+        if folded_query != query:
+            print(f"No results for '{query}', retrying with '{folded_query}'...")
+            effective_query = folded_query
+            raw_results = client.search_torrents(
+                folded_query, max_wait=search_timeout, plugins=plugins
+            )
     if not raw_results:
         print("No results found.")
         return 0
 
     rec_ranks, candidates = rank_recommendations(
-        raw_results, query=query, priority=mode
+        raw_results, query=effective_query, priority=mode
     )
     tried_ids: set[int] = set()
     if auto:
         exit_code, tried_ids = run_auto_selection(
             client=client,
             candidates=candidates,
-            query=query,
+            query=effective_query,
             destinations=destinations,
             watch=watch,
             dest=dest,
@@ -371,10 +397,14 @@ def run_search(
 
     display_pool = [r for r in raw_results if id(r) not in tried_ids] or raw_results
     sorted_results = sort_search_results(
-        display_pool, sort_by, query=query, priority=mode
+        display_pool, sort_by, query=effective_query, priority=mode
     )
     shown = print_search_table(
-        sorted_results, limit, query=query, priority=mode, rec_ranks=rec_ranks
+        sorted_results,
+        limit,
+        query=effective_query,
+        priority=mode,
+        rec_ranks=rec_ranks,
     )
 
     chosen_dest = dest
@@ -487,6 +517,7 @@ def main(
             remux=args.remux,
             priority=args.priority,
             search_timeout=args.timeout,
+            plugins=args.plugins,
         )
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error connecting to qBittorrent at {base_url}: {exc}", file=sys.stderr)

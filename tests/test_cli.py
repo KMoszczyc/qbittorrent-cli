@@ -30,7 +30,8 @@ DESTINATIONS = {
                 "auto": False,
                 "remux": False,
                 "priority": None,
-                "timeout": 4.0,
+                "timeout": 10.0,
+                "plugins": "enabled",
                 "sort": "seeders",
             },
         ),
@@ -39,8 +40,17 @@ DESTINATIONS = {
             {"auto": True, "remux": True, "sort": "best", "query": ["dune"]},
         ),
         (
-            ["-p", "fast", "--timeout", "0", "dune"],
-            {"priority": "fast", "timeout": 0.0, "query": ["dune"]},
+            ["-p", "fast", "--timeout", "0", "--plugins", "all", "dune"],
+            {
+                "priority": "fast",
+                "timeout": 0.0,
+                "plugins": "all",
+                "query": ["dune"],
+            },
+        ),
+        (
+            ["--plugins", "1337x,piratebay", "dune"],
+            {"plugins": "1337x,piratebay", "query": ["dune"]},
         ),
         (
             ["--priority", "small", "dune"],
@@ -751,3 +761,69 @@ def test_queue_and_watch_v5_json_and_conflict(
     assert code == 0
     assert watched == expected_watched
     assert expected_msg in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("query", "search_side_effect", "expected_calls", "expected_output"),
+    [
+        (
+            "wśród nocnej ciszy",
+            [
+                [],
+                [
+                    SearchResult(
+                        "Wsrod nocnej ciszy S01E01", 1024, 20, 1, "magnet:?xt=1", ""
+                    )
+                ],
+            ],
+            ["wśród nocnej ciszy", "wsrod nocnej ciszy"],
+            "retrying with 'wsrod nocnej ciszy'",
+        ),
+        (
+            "wśród nocnej ciszy",
+            [
+                [
+                    SearchResult(
+                        "Wśród nocnej ciszy S01E01", 1024, 20, 1, "magnet:?xt=1", ""
+                    )
+                ],
+            ],
+            ["wśród nocnej ciszy"],
+            "",
+        ),
+        (
+            "dune 2024",
+            [[]],
+            ["dune 2024"],
+            "No results found.",
+        ),
+    ],
+)
+def test_run_search_diacritic_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    query: str,
+    search_side_effect: list[list[SearchResult]],
+    expected_calls: list[str],
+    expected_output: str,
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    client = MagicMock()
+    client.search_torrents.side_effect = search_side_effect
+
+    code = cli.run_search(
+        client=client,
+        query=query,
+        sort_by="seeders",
+        limit=10,
+        destinations=DESTINATIONS,
+        watch=False,
+        plugins="enabled",
+    )
+    assert code == 0
+    called_queries = [c.args[0] for c in client.search_torrents.call_args_list]
+    assert called_queries == expected_calls
+    for c in client.search_torrents.call_args_list:
+        assert c.kwargs["plugins"] == "enabled"
+    if expected_output:
+        assert expected_output in capsys.readouterr().out

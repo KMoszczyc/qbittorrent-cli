@@ -13,9 +13,10 @@ from qbit_cli.models import ProbeResult, SearchResult, TorrentInfo
 from qbit_cli.utils import extract_search_id, find_new_hashes, probe_existing_torrent
 
 
-DEFAULT_SEARCH_TIMEOUT = 4.0
-SEARCH_MIN_WAIT = 2.0
-SEARCH_PLATEAU_WINDOW = 1.0
+DEFAULT_SEARCH_PLUGINS = "enabled"
+DEFAULT_SEARCH_TIMEOUT = 10.0
+SEARCH_MIN_WAIT = 4.0
+SEARCH_PLATEAU_WINDOW = 2.5
 SEARCH_RESULTS_LIMIT = 500
 
 
@@ -82,47 +83,59 @@ class QBitClient:
         max_wait: float = DEFAULT_SEARCH_TIMEOUT,
         min_wait: float = SEARCH_MIN_WAIT,
         plateau_window: float = SEARCH_PLATEAU_WINDOW,
+        plugins: str = DEFAULT_SEARCH_PLUGINS,
     ) -> list[SearchResult]:
-        """Run a qBittorrent search job, stop early on result plateau or max_wait, and clean up."""
+        """Run a qBittorrent search job, poll incrementally, filter errors, and clean up."""
         start_raw = self.api_post(
             "/api/v2/search/start",
-            {"pattern": query, "plugins": "all", "category": "all"},
+            {"pattern": query, "plugins": plugins, "category": "all"},
         )
         search_id = extract_search_id(start_raw)
         start_ts = time.monotonic()
         last_growth_ts = start_ts
-        last_total = 0
+        last_valid_total = 0
+        raw_offset = 0
+        valid_results: list[SearchResult] = []
         try:
             while True:
                 time.sleep(poll_interval)
-                status_list = json.loads(
-                    self.api_get("/api/v2/search/status", {"id": search_id})
+                remaining = SEARCH_RESULTS_LIMIT - raw_offset
+                if remaining <= 0:
+                    break
+                results_data = json.loads(
+                    self.api_get(
+                        "/api/v2/search/results",
+                        {"id": search_id, "limit": remaining, "offset": raw_offset},
+                    )
                 )
-                if not status_list or status_list[0].get("status") != "Running":
+                batch = results_data.get("results") or []
+                raw_offset += len(batch)
+                for raw_item in batch:
+                    item = SearchResult.from_api(raw_item)
+                    if not item.is_plugin_error:
+                        valid_results.append(item)
+                if (
+                    results_data.get("status") != "Running"
+                    or raw_offset >= SEARCH_RESULTS_LIMIT
+                ):
                     break
                 if max_wait > 0:
                     now = time.monotonic()
                     elapsed = now - start_ts
-                    total = int(status_list[0].get("total") or 0)
-                    if total > last_total:
-                        last_total = total
+                    valid_total = len(valid_results)
+                    if valid_total > last_valid_total:
+                        last_valid_total = valid_total
                         last_growth_ts = now
                     effective_min_wait = min(min_wait, max_wait)
                     if elapsed >= max_wait:
                         break
                     if (
                         elapsed >= effective_min_wait
-                        and total > 0
+                        and valid_total > 0
                         and (now - last_growth_ts) >= plateau_window
                     ):
                         break
-            results_data = json.loads(
-                self.api_get(
-                    "/api/v2/search/results",
-                    {"id": search_id, "limit": SEARCH_RESULTS_LIMIT, "offset": 0},
-                )
-            )
-            return [SearchResult.from_api(r) for r in results_data.get("results", [])]
+            return valid_results
         finally:
             for cleanup_path in ("/api/v2/search/stop", "/api/v2/search/delete"):
                 try:

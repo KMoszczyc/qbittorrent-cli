@@ -130,6 +130,11 @@ class SearchResult:
         url = self.download_url
         return bool(self.engine_name and url and not url.lower().startswith("magnet:"))
 
+    @property
+    def is_plugin_error(self) -> bool:
+        """Return True for synthetic plugin error rows (e.g., Jackett API key error)."""
+        return self.seeders < 0 and self.file_size <= 0
+
 
 @dataclass(frozen=True)
 class TorrentInfo:

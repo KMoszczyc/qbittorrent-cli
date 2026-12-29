@@ -21,6 +21,7 @@ from qbit_cli.utils import (
     filter_torrents_by_query,
     fmt_upload_date,
     fmt_upload_year,
+    fold_diacritics,
     infer_auto_destination,
     is_torrent_link,
     normalize_torrent_link,
@@ -464,3 +465,16 @@ def test_infer_auto_destination(query: str, title: str, expected_path: str) -> N
 
 def test_infer_auto_destination_empty() -> None:
     assert infer_auto_destination({}, "dune") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("wśród nocnej ciszy", "wsrod nocnej ciszy"),
+        ("Łódź Źdźbło", "Lodz Zdzblo"),
+        ("Straße Øresund Æon", "Strasse Oresund AEon"),
+        ("dune 2024", "dune 2024"),
+    ],
+)
+def test_fold_diacritics(text: str, expected: str) -> None:
+    assert fold_diacritics(text) == expected

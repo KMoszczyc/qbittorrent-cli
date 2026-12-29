@@ -6,6 +6,7 @@ import base64
 import binascii
 import json
 import re
+import unicodedata
 from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
@@ -15,6 +16,21 @@ from qbit_cli.scoring import detect_media_kind, score_search_result
 ETA_INFINITY_THRESHOLD = 8640000
 _BTIH_RE = re.compile(r"^urn:btih:([A-Za-z0-9]+)$", re.IGNORECASE)
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_LATIN_FOLD_TABLE = str.maketrans(
+    {
+        "ł": "l",
+        "Ł": "L",
+        "đ": "d",
+        "Đ": "D",
+        "ø": "o",
+        "Ø": "O",
+        "ß": "ss",
+        "æ": "ae",
+        "Æ": "AE",
+        "œ": "oe",
+        "Œ": "OE",
+    }
+)
 
 
 def extract_search_id(raw_json: str) -> int | str:
@@ -307,3 +323,9 @@ def infer_auto_destination(
         if match is not None:
             return match
     return next(iter(destinations.values()))
+
+
+def fold_diacritics(text: str) -> str:
+    """Fold diacritics and stroked Latin letters to plain ASCII equivalents."""
+    normalized = unicodedata.normalize("NFKD", text.translate(_LATIN_FOLD_TABLE))
+    return "".join(ch for ch in normalized if not unicodedata.combining(ch))

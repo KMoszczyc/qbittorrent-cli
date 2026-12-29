@@ -448,3 +448,27 @@ def test_torrent_info_content_path_and_subtitle_models() -> None:
     chk = CheckResult(name="Plex", status="ok", detail="2 library section(s) found")
     assert chk.name == "Plex"
     assert chk.status == "ok"
+
+
+@pytest.mark.parametrize(
+    ("seeders", "file_size", "expected"),
+    [
+        (-1, 0, True),
+        (-1, -1, True),
+        (-1, 1024, False),
+        (0, 0, False),
+        (10, 2048, False),
+    ],
+)
+def test_search_result_is_plugin_error(
+    seeders: int, file_size: int, expected: bool
+) -> None:
+    result = SearchResult(
+        file_name="Jackett: api key error!",
+        file_size=file_size,
+        seeders=seeders,
+        leechers=0,
+        file_url="",
+        descr_link="",
+    )
+    assert result.is_plugin_error is expected
