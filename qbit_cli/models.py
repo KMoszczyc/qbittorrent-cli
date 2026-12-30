@@ -468,3 +468,118 @@ class CheckResult:
     name: str
     status: str  # "ok", "skip", "warn", "error"
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class TvInfo:
+    """Parsed TV series classification and season/episode numbers from a title."""
+
+    kind: str = "other"  # "complete", "season", "episode", "other"
+    seasons: tuple[int, ...] = ()
+    episodes: tuple[int, ...] = ()
+    is_complete_series: bool = False
+
+    @property
+    def is_tv(self) -> bool:
+        """Return True when the release represents a TV episode, season, or series."""
+        return self.kind != "other"
+
+    def label(self) -> str:
+        """Render a compact season/episode coverage label."""
+        if self.kind == "complete":
+            if len(self.seasons) >= 2:
+                contiguous = self.seasons == tuple(
+                    range(self.seasons[0], self.seasons[-1] + 1)
+                )
+                if contiguous:
+                    return f"S{self.seasons[0]:02d}-S{self.seasons[-1]:02d}"
+                return ",".join(f"S{s:02d}" for s in self.seasons)
+            return "Complete"
+        if self.kind == "season":
+            return f"S{self.seasons[0]:02d}" if self.seasons else "Season"
+        if self.kind == "episode":
+            if len(self.episodes) >= 2:
+                contiguous = self.episodes == tuple(
+                    range(self.episodes[0], self.episodes[-1] + 1)
+                )
+                if contiguous:
+                    return f"E{self.episodes[0]:02d}-E{self.episodes[-1]:02d}"
+                return ",".join(f"E{e:02d}" for e in self.episodes)
+            if len(self.episodes) == 1:
+                return f"E{self.episodes[0]:02d}"
+            return "Ep"
+        return ""
+
+
+@dataclass(frozen=True)
+class TvScope:
+    """Normalized TV targeting scope derived from CLI flags and query hints."""
+
+    seasons: tuple[int, ...] | None = None
+    all_seasons: bool = False
+    episodes: tuple[int, ...] | None = None
+    prefer_episodes: bool = False
+    explicit: bool = False
+
+
+@dataclass(frozen=True)
+class PlanSlot:
+    """Single download slot within a TV plan with ordered fallback candidates."""
+
+    label: str
+    candidates: tuple[SearchResult, ...]
+
+    @property
+    def primary(self) -> SearchResult:
+        """Return the top-ranked candidate for this slot."""
+        return self.candidates[0]
+
+
+@dataclass(frozen=True)
+class TvPlan:
+    """Actionable single- or multi-torrent download plan for TV results."""
+
+    plan_id: str
+    title: str
+    kind: str  # "all", "pack", "episodes"
+    slots: tuple[PlanSlot, ...]
+    coverage_label: str
+    missing_episodes: tuple[int, ...] = ()
+    tags_summary: str = "-"
+    total_size: int = 0
+    min_seeders: int = 0
+    warning: str = ""
+
+    @property
+    def torrents(self) -> list[SearchResult]:
+        """Return primary SearchResult entries for every slot in the plan."""
+        return [slot.primary for slot in self.slots]
+
+    @property
+    def is_multi(self) -> bool:
+        """Return True when the plan queues more than one torrent."""
+        return len(self.slots) > 1
+
+
+@dataclass(frozen=True)
+class TvCatalog:
+    """Grouped TV search results and synthesized Quick Plans."""
+
+    complete_packs: tuple[SearchResult, ...] = ()
+    season_packs: dict[int, tuple[SearchResult, ...]] = field(default_factory=dict)
+    episodes_by_season: dict[int, tuple[SearchResult, ...]] = field(
+        default_factory=dict
+    )
+    other_results: tuple[SearchResult, ...] = ()
+    detected_seasons: tuple[int, ...] = ()
+    plans: tuple[TvPlan, ...] = ()
+    is_tv: bool = False
+
+
+@dataclass(frozen=True)
+class SelectionAction:
+    """Parsed user input from the interactive search prompt."""
+
+    kind: str  # "quit", "raw", "plan", "indices", "invalid"
+    plan_id: str = ""
+    indices: tuple[int, ...] = ()

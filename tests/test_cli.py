@@ -827,3 +827,208 @@ def test_run_search_diacritic_fallback(
         assert c.kwargs["plugins"] == "enabled"
     if expected_output:
         assert expected_output in capsys.readouterr().out
+
+
+def test_build_parser_tv_flags() -> None:
+    parser = cli.build_parser()
+    args = parser.parse_args(
+        ["-S", "1-2", "-E", "3,4", "--episodes", "--flat", "severance"]
+    )
+    assert args.season == "1-2"
+    assert args.episode == "3,4"
+    assert args.episodes is True
+    assert args.flat is True
+    assert args.query == ["severance"]
+
+
+def test_main_invalid_season_arg_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main(
+        "http://127.0.0.1:8085",
+        {"1": ("Movies", "/movies"), "2": ("Series", "/series")},
+        ["-S", "3-1", "severance"],
+    )
+    assert code == 2
+    assert "Invalid TV filter" in capsys.readouterr().err
+
+
+def _tv_results() -> list[SearchResult]:
+    return [
+        SearchResult(
+            "Show S01 2160p WEB-DL H265 AC3",
+            40 * GIB,
+            80,
+            5,
+            "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+            "",
+        ),
+        SearchResult(
+            "Show S01E01 1080p WEB-DL H265 AC3",
+            int(1.2 * GIB),
+            60,
+            2,
+            "magnet:?xt=urn:btih:2222222222222222222222222222222222222222",
+            "",
+        ),
+        SearchResult(
+            "Show S01E01 1080p WEB-DL H265 AC3 alt",
+            int(1.2 * GIB),
+            40,
+            2,
+            "magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
+            "",
+        ),
+        SearchResult(
+            "Show S01E02 1080p WEB-DL H265 AC3",
+            int(1.2 * GIB),
+            50,
+            2,
+            "magnet:?xt=urn:btih:4444444444444444444444444444444444444444",
+            "",
+        ),
+    ]
+
+
+def test_queue_plan_with_fallback_retries_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from qbit_cli.models import ProbeResult
+    from qbit_cli.tv import assemble_season_episodes
+
+    results = _tv_results()
+    plan = assemble_season_episodes(results, season=1, query="show", priority="quality")
+    assert plan is not None
+    calls: list[str] = []
+
+    def _fake_probe(_client, candidate: SearchResult, _dest) -> ProbeResult:
+        calls.append(candidate.file_name)
+        if candidate.file_name == "Show S01E01 1080p WEB-DL H265 AC3":
+            return ProbeResult(ok=False, hashes=set(), reason="No seeds")
+        return ProbeResult(
+            ok=True,
+            hashes={candidate.file_url[-4:]},
+            reason="",
+        )
+
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    monkeypatch.setattr(cli, "queue_and_verify", _fake_probe)
+    hashes, failures = cli.queue_plan_with_fallback(MagicMock(), plan, dests["2"])
+    assert failures == []
+    assert len(hashes) == 2
+    assert "Show S01E01 1080p WEB-DL H265 AC3 alt" in calls
+
+
+def test_run_search_tv_plan_s1e_with_default_dest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.search_torrents.return_value = _tv_results()
+    inputs = iter(["S1E", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    queued: list[tuple[str, str]] = []
+
+    def _fake_probe(_client, candidate: SearchResult, dest) -> ProbeResult:
+        queued.append((candidate.file_name, dest.path))
+        return ProbeResult(ok=True, hashes={candidate.file_url[-4:]}, reason="")
+
+    monkeypatch.setattr(cli, "queue_and_verify", _fake_probe)
+    code = cli.run_search(
+        client=client,
+        query="show",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+    )
+    assert code == 0
+    assert len(queued) == 2
+    assert all(path == dests["2"].path for _, path in queued)
+
+
+def test_run_search_tv_raw_toggle_and_multiselect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.search_torrents.return_value = _tv_results()
+    inputs = iter(["r", "1,2", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    queued: list[str] = []
+
+    def _fake_probe(_client, candidate: SearchResult, _dest) -> ProbeResult:
+        queued.append(candidate.file_name)
+        return ProbeResult(ok=True, hashes={candidate.file_url[-4:]}, reason="")
+
+    monkeypatch.setattr(cli, "queue_and_verify", _fake_probe)
+    code = cli.run_search(
+        client=client,
+        query="show",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+    )
+    assert code == 0
+    assert len(queued) == 2
+
+
+def test_run_search_tv_auto_respects_episodes_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.search_torrents.return_value = _tv_results()
+    queued: list[str] = []
+
+    def _fake_probe(_client, candidate: SearchResult, _dest) -> ProbeResult:
+        queued.append(candidate.file_name)
+        return ProbeResult(ok=True, hashes={candidate.file_url[-4:]}, reason="")
+
+    monkeypatch.setattr(cli, "queue_and_verify", _fake_probe)
+    code = cli.run_search(
+        client=client,
+        query="show",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+        auto=True,
+        prefer_episodes=True,
+    )
+    assert code == 0
+    assert len(queued) == 2
+    assert all("E0" in name for name in queued)
+
+
+def test_run_search_flat_disables_tv_grouping(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.search_torrents.return_value = _tv_results()
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    code = cli.run_search(
+        client=client,
+        query="show",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+        flat=True,
+    )
+    assert code == 0
+    assert "Quick Plans" not in capsys.readouterr().out

@@ -41,6 +41,10 @@ ln -sfn "$(pwd)/qsubs.sh" ~/.local/bin/qsubs
 * `-R`, `--remux` — Shorthand for `--priority remux` (40–100 GB lossless movie target, rewards `TrueHD`/`FLAC`/`PCM`).
 * `--timeout SECONDS` — Max search wait in seconds before early cutoff (default: `4`; `0` waits for all tracker plugins).
 * `-s`, `--sort {seeders,name,size,best}` — Sort the remaining search results below the pinned top 5 by `seeders`, `name`, `size`, or algorithm score `best` (default: `seeders`).
+* `-S`, `--season SPEC` — Target TV season(s): e.g. `1`, `1-3`, `1,3`, or `all`.
+* `-E`, `--episode SPEC` — Target TV episode(s): e.g. `4`, `1-3`, or `1,3,5`.
+* `--episodes` — Prefer assembling TV season(s) from individual episodes over season packs (for both Quick Plans and `-A`/`--auto`).
+* `--flat` — Show flat search table (disable TV series grouping and Quick Plans).
 * `-n`, `--limit N` — Maximum rows to display (default: `35` for search — `★1`–`★5` pinned plus up to 30 seeded alternatives; unlimited for `--list`).
 * `-a`, `--add [URL]` — Add a `magnet:` or `http(s)://` torrent URL directly (prompts you to paste if `URL` is omitted, avoiding shell quoting issues with `&`).
 * `-d`, `--dest DEST` — Destination key or label (e.g. `1` or `Movies`) to skip the destination prompt.
@@ -101,6 +105,13 @@ qbit -A -R blade runner 2049
 qbit -p fast dune part two
 qbit -p small --timeout 0 obscure film 1979
 qbit -A severance s02e01 --no-watch
+
+# TV series: Quick Plans (A, S1, S1E), grouped view, multi-select (1,3,5 / 1-4), and 'r' for raw flat table
+qbit wśród nocnej ciszy
+qbit -S 1 wśród nocnej ciszy
+qbit -S 1 -E 4 wśród nocnej ciszy
+qbit -S 1 --episodes -A wśród nocnej ciszy
+qbit --flat wśród nocnej ciszy
 
 # Queue without live progress
 qbit --no-watch ubuntu

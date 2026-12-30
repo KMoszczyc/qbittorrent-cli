@@ -12,18 +12,34 @@ from qbit_cli.client import (
     DEFAULT_SEARCH_TIMEOUT,
     QBitClient,
 )
-from qbit_cli.display import print_search_table, print_torrents_table, watch_torrents
+from qbit_cli.display import (
+    print_plan_preview,
+    print_search_table,
+    print_torrents_table,
+    print_tv_search_view,
+    watch_torrents,
+)
 from qbit_cli.models import (
     PRIORITY_PROFILES,
     AddTorrentResult,
     Destination,
     ProbeResult,
     SearchResult,
+    TvPlan,
 )
 from qbit_cli.scoring import (
     parse_release_traits,
     rank_recommendations,
     resolve_priority,
+)
+from qbit_cli.tv import (
+    build_search_queries,
+    build_tv_catalog,
+    extract_query_tv_scope,
+    filter_results_by_scope,
+    parse_selection_input,
+    select_auto_tv_plan,
+    should_use_tv_mode,
 )
 from qbit_cli.utils import (
     extract_btih,
@@ -143,6 +159,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="Destination key or label (e.g. 1 or Movies) to skip the prompt",
     )
     parser.add_argument(
+        "-S",
+        "--season",
+        default=None,
+        metavar="SPEC",
+        help="Target TV season(s): e.g. 1, 1-3, 1,3, or all",
+    )
+    parser.add_argument(
+        "-E",
+        "--episode",
+        default=None,
+        metavar="SPEC",
+        help="Target TV episode(s): e.g. 4, 1-3, or 1,3,5",
+    )
+    parser.add_argument(
+        "--episodes",
+        action="store_true",
+        help="Prefer assembling TV season(s) from individual episodes over packs",
+    )
+    parser.add_argument(
+        "--flat",
+        action="store_true",
+        help="Show flat search table (disable TV series grouping and Quick Plans)",
+    )
+    parser.add_argument(
         "--no-watch",
         action="store_true",
         help="Do not open live progress after queuing a torrent",
@@ -150,12 +190,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def prompt_destination(destinations: dict[str, Destination]) -> Destination | None:
+def prompt_destination(
+    destinations: dict[str, Destination],
+    default_dest: Destination | None = None,
+) -> Destination | None:
     """Prompt the user to pick one of the configured destination paths."""
     print("\nDestination:")
     for key, dest in destinations.items():
         print(f"  {key}) {dest.path}")
     valid_keys = " or ".join(destinations.keys())
+    if default_dest is not None:
+        choice = input(
+            f"Choose {valid_keys} (Enter = {default_dest.key}) {default_dest.label}, q to cancel): "
+        ).strip()
+        if not choice:
+            return default_dest
+        if choice.lower() in {"q", "quit"}:
+            return None
+        return resolve_destination(destinations, choice)
     choice = input(f"Choose {valid_keys}: ")
     return resolve_destination(destinations, choice)
 
@@ -279,6 +331,113 @@ def _finish_verified_queue(
     return 0
 
 
+def _finish_batch_queue(
+    client: QBitClient,
+    hashes: set[str],
+    failures: list[tuple[str, str]],
+    total_slots: int,
+    dest: Destination,
+    watch: bool,
+) -> int:
+    ok_count = max(0, total_slots - len(failures))
+    if hashes:
+        print(f"Queued {ok_count}/{total_slots} -> {dest.path}")
+    for label, reason in failures:
+        print(f"  Failed {label}: {reason}", file=sys.stderr)
+    if not hashes:
+        return 1
+    if watch:
+        return run_watch(client, target_hashes=hashes)
+    return 0
+
+
+def queue_plan_with_fallback(
+    client: QBitClient,
+    plan: TvPlan,
+    dest: Destination,
+    max_attempts_per_slot: int = 3,
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """Queue each slot in a TV plan, falling back to alternate candidates on failure."""
+    queued_hashes: set[str] = set()
+    failures: list[tuple[str, str]] = []
+    multi = len(plan.slots) > 1
+
+    for slot in plan.slots:
+        attempts = slot.candidates[:max_attempts_per_slot]
+        last_reason = "No candidate available"
+        succeeded = False
+        for idx, candidate in enumerate(attempts, 1):
+            if not candidate.download_url:
+                last_reason = "Missing download URL"
+                continue
+            probe = queue_and_verify(client, candidate, dest)
+            if probe.ok:
+                queued_hashes.update(probe.hashes)
+                if multi:
+                    status = "Already queued" if probe.already_existed else "Queued"
+                    print(
+                        f"  [{status}] {slot.label}: {candidate.file_name} "
+                        f"({fmt_size(candidate.file_size)})"
+                    )
+                succeeded = True
+                break
+            last_reason = probe.reason
+            if idx < len(attempts):
+                print(
+                    f"  [{slot.label}] Skipped: {probe.reason} (trying fallback)",
+                    file=sys.stderr,
+                )
+        if not succeeded:
+            failures.append((slot.label, last_reason))
+
+    return queued_hashes, failures
+
+
+def queue_manual_batch(
+    client: QBitClient,
+    items: list[SearchResult],
+    dest: Destination,
+) -> tuple[set[str], list[tuple[str, str]]]:
+    """Queue and verify multiple manually selected torrents."""
+    queued_hashes: set[str] = set()
+    failures: list[tuple[str, str]] = []
+    for item in items:
+        if not item.download_url:
+            failures.append((item.file_name, "Missing download URL"))
+            continue
+        probe = queue_and_verify(client, item, dest)
+        if probe.ok:
+            queued_hashes.update(probe.hashes)
+            status = "Already queued" if probe.already_existed else "Queued"
+            print(f"  [{status}] {item.file_name} ({fmt_size(item.file_size)})")
+        else:
+            failures.append((item.file_name, probe.reason))
+    return queued_hashes, failures
+
+
+def _search_with_fallbacks(
+    client: QBitClient,
+    queries: list[str],
+    max_wait: float,
+    plugins: str,
+) -> tuple[list[SearchResult], str]:
+    for idx, q in enumerate(queries):
+        raw_results = client.search_torrents(q, max_wait=max_wait, plugins=plugins)
+        if raw_results:
+            return raw_results, q
+        folded = fold_diacritics(q)
+        if folded != q:
+            print(f"No results for '{q}', retrying with '{folded}'...")
+            raw_results = client.search_torrents(
+                folded, max_wait=max_wait, plugins=plugins
+            )
+            if raw_results:
+                return raw_results, folded
+        if idx + 1 < len(queries):
+            print(f"No results for '{q}', retrying with '{queries[idx + 1]}'...")
+    return [], queries[-1]
+
+
 def run_add(
     client: QBitClient,
     raw_link: str,
@@ -344,6 +503,171 @@ def run_auto_selection(
     return None, tried_ids
 
 
+def _run_tv_interactive(
+    client: QBitClient,
+    raw_results: list[SearchResult],
+    scoped_results: list[SearchResult],
+    effective_query: str,
+    sort_by: str,
+    limit: int,
+    mode: str,
+    scope,
+    destinations: dict[str, Destination],
+    watch: bool,
+    dest: Destination | None,
+    tried_ids: set[int],
+) -> int:
+    display_pool = [
+        r for r in scoped_results if id(r) not in tried_ids
+    ] or scoped_results
+    catalog = build_tv_catalog(
+        display_pool, query=effective_query, priority=mode, scope=scope
+    )
+    default_tv_dest = dest or infer_auto_destination(
+        destinations, effective_query, "S01"
+    )
+    raw_pool = [r for r in raw_results if id(r) not in tried_ids] or raw_results
+    raw_sorted = sort_search_results(
+        raw_pool, sort_by, query=effective_query, priority=mode
+    )
+    raw_ranks, _ = rank_recommendations(
+        raw_results, query=effective_query, priority=mode
+    )
+
+    raw_view = False
+    chosen_dest = dest
+    had_failure = bool(tried_ids)
+
+    def _render() -> tuple[list[SearchResult], dict[str, TvPlan]]:
+        if raw_view:
+            items = print_search_table(
+                raw_sorted,
+                limit,
+                query=effective_query,
+                priority=mode,
+                rec_ranks=raw_ranks,
+            )
+            return items, {}
+        return print_tv_search_view(
+            catalog,
+            limit,
+            query=effective_query,
+            sort_by=sort_by,
+            priority=mode,
+        )
+
+    shown, plans_by_id = _render()
+
+    while True:
+        prompt = (
+            "Select torrent #(s) (e.g. 1, 1,3, 1-4, r=tv view, Enter=quit): "
+            if raw_view
+            else "Select plan or torrent #(s) (e.g. S1, S1E, 1, 1,3, 1-4, r=raw, Enter=quit): "
+        )
+        try:
+            pick = input(prompt).strip()
+        except EOFError:
+            print("Cancelled.")
+            return 1 if had_failure else 0
+
+        action = parse_selection_input(pick, len(shown), set(plans_by_id))
+        if action.kind == "quit":
+            print("Cancelled.")
+            return 1 if had_failure else 0
+        if action.kind == "raw":
+            raw_view = not raw_view
+            shown, plans_by_id = _render()
+            continue
+        if action.kind == "invalid":
+            print("Invalid selection. Try a plan ID, number(s), 'r', or Enter to quit.")
+            if not sys.stdin.isatty():
+                return 1
+            continue
+
+        if action.kind == "plan":
+            plan = plans_by_id[action.plan_id]
+            if plan.is_multi:
+                print_plan_preview(plan, query=effective_query)
+
+            target_dest = chosen_dest
+            if target_dest is None:
+                target_dest = prompt_destination(
+                    destinations, default_dest=default_tv_dest
+                )
+                if target_dest is None:
+                    print("Cancelled.")
+                    return 0
+                chosen_dest = target_dest
+            elif plan.is_multi:
+                try:
+                    confirm = input("Proceed? [Y/n]: ").strip().lower()
+                except EOFError:
+                    print("Cancelled.")
+                    return 0
+                if confirm not in {"", "y", "yes"}:
+                    print("Cancelled.")
+                    return 0
+
+            hashes, failures = queue_plan_with_fallback(client, plan, target_dest)
+            if hashes:
+                return _finish_batch_queue(
+                    client, hashes, failures, len(plan.slots), target_dest, watch
+                )
+            had_failure = True
+            print(
+                "Could not verify any torrent in that plan. Try another selection.",
+                file=sys.stderr,
+            )
+            if not sys.stdin.isatty():
+                return 1
+            continue
+
+        selected = [shown[i - 1] for i in action.indices]
+        valid = [item for item in selected if item.download_url]
+        missing_count = len(selected) - len(valid)
+        if missing_count:
+            print(
+                f"Skipped {missing_count} item(s) with no download URL.",
+                file=sys.stderr,
+            )
+        if not valid:
+            had_failure = True
+            if not sys.stdin.isatty():
+                return 1
+            continue
+
+        target_dest = chosen_dest
+        if target_dest is None:
+            target_dest = prompt_destination(destinations, default_dest=default_tv_dest)
+            if target_dest is None:
+                print("Cancelled.")
+                return 0
+            chosen_dest = target_dest
+
+        if len(valid) == 1:
+            probe = queue_and_verify(client, valid[0], target_dest)
+            if probe.ok:
+                return _finish_verified_queue(client, probe, target_dest, watch)
+            had_failure = True
+            print(
+                f"{probe.reason}. Try another selection (or Enter to quit).",
+                file=sys.stderr,
+            )
+            if not sys.stdin.isatty():
+                return 1
+            continue
+
+        hashes, failures = queue_manual_batch(client, valid, target_dest)
+        if hashes:
+            return _finish_batch_queue(
+                client, hashes, failures, len(valid), target_dest, watch
+            )
+        had_failure = True
+        print("All selected torrents failed verification.", file=sys.stderr)
+        if not sys.stdin.isatty():
+            return 1
+
+
 def run_search(
     client: QBitClient,
     query: str,
@@ -357,30 +681,100 @@ def run_search(
     priority: str | None = None,
     search_timeout: float = DEFAULT_SEARCH_TIMEOUT,
     plugins: str = DEFAULT_SEARCH_PLUGINS,
+    *,
+    season: str | None = None,
+    episode: str | None = None,
+    prefer_episodes: bool = False,
+    flat: bool = False,
 ) -> int:
     """Search torrents, run auto-selection or interactive table, verify, and watch."""
     mode = resolve_priority(priority, remux)
-    print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
-    effective_query = query
-    raw_results = client.search_torrents(
-        query, max_wait=search_timeout, plugins=plugins
+    scope = extract_query_tv_scope(
+        query,
+        season_arg=season,
+        episode_arg=episode,
+        prefer_episodes=prefer_episodes,
     )
-    if not raw_results:
-        folded_query = fold_diacritics(query)
-        if folded_query != query:
-            print(f"No results for '{query}', retrying with '{folded_query}'...")
-            effective_query = folded_query
-            raw_results = client.search_torrents(
-                folded_query, max_wait=search_timeout, plugins=plugins
-            )
+    print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
+    queries = build_search_queries(query, scope)
+    raw_results, effective_query = _search_with_fallbacks(
+        client, queries, max_wait=search_timeout, plugins=plugins
+    )
     if not raw_results:
         print("No results found.")
         return 0
 
+    if should_use_tv_mode(raw_results, scope, flat=flat):
+        scoped_results = raw_results
+        if scope.seasons or scope.episodes or scope.all_seasons:
+            filtered = filter_results_by_scope(raw_results, scope)
+            if filtered:
+                scoped_results = filtered
+            else:
+                print("No results matched requested TV filter; showing all results.")
+
+        tried_ids: set[int] = set()
+        if auto:
+            catalog = build_tv_catalog(
+                scoped_results, query=effective_query, priority=mode, scope=scope
+            )
+            auto_plan = select_auto_tv_plan(
+                catalog, scope, query=effective_query, priority=mode
+            )
+            if auto_plan is not None:
+                chosen_dest = (
+                    dest
+                    if dest is not None
+                    else infer_auto_destination(destinations, effective_query, "S01")
+                )
+                if chosen_dest is None:
+                    print("No destination configured.", file=sys.stderr)
+                    return 1
+                print(
+                    f"[Auto] Plan {auto_plan.plan_id}: {auto_plan.title} "
+                    f"({auto_plan.coverage_label}, {fmt_size(auto_plan.total_size)})"
+                )
+                hashes, failures = queue_plan_with_fallback(
+                    client, auto_plan, chosen_dest
+                )
+                if hashes:
+                    return _finish_batch_queue(
+                        client,
+                        hashes,
+                        failures,
+                        len(auto_plan.slots),
+                        chosen_dest,
+                        watch,
+                    )
+                for slot in auto_plan.slots:
+                    for cand in slot.candidates:
+                        tried_ids.add(id(cand))
+                print(
+                    "Auto-selection could not verify a working torrent.",
+                    file=sys.stderr,
+                )
+                if not sys.stdin.isatty():
+                    return 1
+
+        return _run_tv_interactive(
+            client=client,
+            raw_results=raw_results,
+            scoped_results=scoped_results,
+            effective_query=effective_query,
+            sort_by=sort_by,
+            limit=limit,
+            mode=mode,
+            scope=scope,
+            destinations=destinations,
+            watch=watch,
+            dest=dest,
+            tried_ids=tried_ids,
+        )
+
     rec_ranks, candidates = rank_recommendations(
         raw_results, query=effective_query, priority=mode
     )
-    tried_ids: set[int] = set()
+    tried_ids = set()
     if auto:
         exit_code, tried_ids = run_auto_selection(
             client=client,
@@ -415,6 +809,31 @@ def run_search(
         except EOFError:
             print("Cancelled.")
             return 1 if had_failure else 0
+
+        if not pick:
+            print("Cancelled.")
+            return 1 if had_failure else 0
+
+        if "," in pick or "-" in pick:
+            action = parse_selection_input(pick, len(shown), set())
+            if action.kind != "indices":
+                print("Cancelled.")
+                return 1 if had_failure else 0
+            selected = [shown[i - 1] for i in action.indices]
+            if chosen_dest is None:
+                chosen_dest = prompt_destination(destinations)
+                if chosen_dest is None:
+                    print("Invalid destination. Cancelled.")
+                    return 0
+            hashes, failures = queue_manual_batch(client, selected, chosen_dest)
+            if hashes:
+                return _finish_batch_queue(
+                    client, hashes, failures, len(selected), chosen_dest, watch
+                )
+            had_failure = True
+            if not sys.stdin.isatty():
+                return 1
+            continue
 
         if not pick.isdigit() or not (1 <= int(pick) <= len(shown)):
             print("Cancelled.")
@@ -504,6 +923,17 @@ def main(
             )
 
         query_str = " ".join(args.query)
+        try:
+            extract_query_tv_scope(
+                query_str,
+                season_arg=args.season,
+                episode_arg=args.episode,
+                prefer_episodes=args.episodes,
+            )
+        except ValueError as exc:
+            print(f"Invalid TV filter: {exc}", file=sys.stderr)
+            return 2
+
         limit = DEFAULT_SEARCH_LIMIT if args.limit is None else args.limit
         return run_search(
             client=client,
@@ -518,6 +948,10 @@ def main(
             priority=args.priority,
             search_timeout=args.timeout,
             plugins=args.plugins,
+            season=args.season,
+            episode=args.episode,
+            prefer_episodes=args.episodes,
+            flat=args.flat,
         )
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         print(f"Error connecting to qBittorrent at {base_url}: {exc}", file=sys.stderr)

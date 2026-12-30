@@ -302,3 +302,70 @@ def test_watch_torrents_handles_ctrl_c(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Detached. Downloads continue in qBittorrent." in output
     assert "\033[?25l" in output
     assert "\033[?25h" in output
+
+
+@pytest.mark.parametrize("term_width", [120, 72])
+def test_print_tv_search_view_wide_and_narrow(
+    capsys: pytest.CaptureFixture[str], term_width: int
+) -> None:
+    from qbit_cli.display import print_tv_search_view
+    from qbit_cli.models import TvScope
+    from qbit_cli.tv import build_tv_catalog
+
+    items = [
+        SearchResult(
+            "Show S01 2160p WEB-DL H265 AC3", 40 * GIB, 80, 5, "magnet:?1", ""
+        ),
+        SearchResult(
+            "Show S01E01 1080p WEB-DL H265 AC3", int(1.2 * GIB), 60, 2, "magnet:?2", ""
+        ),
+        SearchResult(
+            "Show S01E01 720p H264 AC3 v2", int(0.9 * GIB), 20, 1, "magnet:?3", ""
+        ),
+        SearchResult(
+            "Show S01E01 720p H264 AC3 v3", int(0.9 * GIB), 10, 1, "magnet:?4", ""
+        ),
+        SearchResult(
+            "Show S01E02 1080p WEB-DL H265 AC3", int(1.2 * GIB), 50, 2, "magnet:?5", ""
+        ),
+        SearchResult("Show (1978).avi", int(0.7 * GIB), 12, 1, "magnet:?6", ""),
+    ]
+    catalog = build_tv_catalog(items, query="show", priority="quality", scope=TvScope())
+    shown, plans = print_tv_search_view(
+        catalog,
+        limit=20,
+        query="show",
+        priority="quality",
+        per_episode_cap=2,
+        term_width=term_width,
+    )
+    out = capsys.readouterr().out
+    assert "Quick Plans" in out
+    assert "S1" in plans and "S1E" in plans
+    assert "Season Packs:" in out
+    assert "Episodes — Season 1" in out
+    assert "Other / Movies:" in out
+    # per_episode_cap=2 hides the 3rd E01 duplicate
+    assert len(shown) == 5
+    assert "Show S01E01 720p H264 AC3 v3" not in [r.file_name for r in shown]
+
+
+def test_print_plan_preview_shows_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    from qbit_cli.display import print_plan_preview
+    from qbit_cli.tv import assemble_season_episodes
+
+    items = [
+        SearchResult(
+            "Show S01E01 1080p WEB-DL H265 AC3", int(1.2 * GIB), 40, 2, "magnet:?1", ""
+        ),
+        SearchResult(
+            "Show S01E03 1080p WEB-DL H265 AC3", int(1.2 * GIB), 35, 2, "magnet:?2", ""
+        ),
+    ]
+    plan = assemble_season_episodes(items, season=1, query="show", priority="quality")
+    assert plan is not None
+    print_plan_preview(plan, query="show")
+    out = capsys.readouterr().out
+    assert "Plan S1E" in out
+    assert "E01" in out and "E03" in out
+    assert "missing E02" in out

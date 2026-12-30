@@ -8,8 +8,13 @@ import time
 from typing import TextIO
 
 from qbit_cli.client import QBitClient
-from qbit_cli.models import SearchResult, TorrentInfo
-from qbit_cli.scoring import parse_release_traits, rank_recommendations
+from qbit_cli.models import SearchResult, TorrentInfo, TvCatalog, TvPlan
+from qbit_cli.scoring import (
+    parse_release_traits,
+    rank_recommendations,
+    score_search_result,
+)
+from qbit_cli.tv import parse_tv_info
 from qbit_cli.utils import (
     fmt_eta,
     fmt_size,
@@ -18,6 +23,7 @@ from qbit_cli.utils import (
     fmt_upload_date,
     render_progress_bar,
     select_live_torrents,
+    sort_search_results,
     truncate,
 )
 
@@ -269,3 +275,255 @@ def watch_torrents(
         if tty:
             out.write("\033[?25h")
             out.flush()
+
+
+def _filter_seeded(items: list[SearchResult]) -> list[SearchResult]:
+    seeded = [r for r in items if r.seeders > 0]
+    return seeded if seeded else list(items)
+
+
+def _print_tv_rows(
+    rows: list[tuple[str, SearchResult]],
+    start_id: int,
+    col_header: str,
+    query: str,
+    width: int,
+) -> list[SearchResult]:
+    shown: list[SearchResult] = []
+    if not rows:
+        return shown
+    if width < NARROW_TERM_THRESHOLD:
+        sep_w = min(max(width, 40), NARROW_TERM_THRESHOLD - 1)
+        print("-" * sep_w)
+        for offset, (badge, item) in enumerate(rows):
+            idx = start_id + offset
+            badge_part = f" {badge}" if badge else ""
+            tags = parse_release_traits(item.file_name, query=query).format_tags()
+            print(f"{idx:>2}.{badge_part} {item.file_name}")
+            print(
+                f"    {fmt_size(item.file_size)} | {item.seeders}▲ {item.leechers}▼ | "
+                f"{fmt_upload_date(item.pub_date)} | {tags}"
+            )
+            shown.append(item)
+        return shown
+
+    tags_w = 24
+    badge_w = 7
+    name_w = max(24, min(64, width - 71))
+    line_w = 3 + 2 + badge_w + 2 + name_w + 2 + tags_w + 2 + 9 + 2 + 6 + 2 + 10
+    print(
+        f"{'ID':>3}  {col_header:<{badge_w}}  {'Name':<{name_w}}  {'Tags':<{tags_w}}  "
+        f"{'Size':>9}  {'Seeds':>6}  {'Uploaded':>10}"
+    )
+    print("-" * line_w)
+    for offset, (badge, item) in enumerate(rows):
+        idx = start_id + offset
+        name = truncate(item.file_name, name_w)
+        tags = truncate(
+            parse_release_traits(item.file_name, query=query).format_tags(), tags_w
+        )
+        print(
+            f"{idx:>3}  {badge:<{badge_w}}  {name:<{name_w}}  {tags:<{tags_w}}  "
+            f"{fmt_size(item.file_size):>9}  {item.seeders:>6}  "
+            f"{fmt_upload_date(item.pub_date):>10}"
+        )
+        shown.append(item)
+    return shown
+
+
+def _select_capped_episodes(
+    items: list[SearchResult],
+    *,
+    query: str,
+    sort_by: str,
+    priority: str | None,
+    per_episode_cap: int,
+) -> tuple[list[tuple[str, SearchResult]], int]:
+    """Group a season's episodes by episode key, capping duplicate releases per key."""
+    pool = _filter_seeded(items)
+    grouped: dict[tuple[int, ...], list[SearchResult]] = {}
+    for item in pool:
+        info = parse_tv_info(item.file_name)
+        grouped.setdefault(info.episodes, []).append(item)
+
+    sorted_keys = sorted(
+        grouped.keys(),
+        key=lambda eps: (eps[0] if eps else 0, -len(eps)),
+    )
+    rows: list[tuple[str, SearchResult]] = []
+    hidden = 0
+    for eps_key in sorted_keys:
+        ep_items = grouped[eps_key]
+        if sort_by in {"name", "size"}:
+            ordered = sort_search_results(
+                ep_items, sort_by, query=query, priority=priority
+            )
+        else:
+            ordered = sorted(
+                ep_items,
+                key=lambda r: (
+                    score_search_result(r, query=query, priority=priority),
+                    r.seeders,
+                ),
+                reverse=True,
+            )
+        kept = ordered[:per_episode_cap] if per_episode_cap > 0 else ordered
+        hidden += max(0, len(ordered) - len(kept))
+        label = parse_tv_info(kept[0].file_name).label() if kept else ""
+        for item in kept:
+            rows.append((label, item))
+    return rows, hidden
+
+
+def print_tv_search_view(
+    catalog: TvCatalog,
+    limit: int,
+    *,
+    query: str = "",
+    sort_by: str = "seeders",
+    priority: str | None = None,
+    per_episode_cap: int = 2,
+    term_width: int | None = None,
+) -> tuple[list[SearchResult], dict[str, TvPlan]]:
+    """Print Quick Plans and grouped TV sections, returning (shown_items, plans_by_id)."""
+    width = (
+        shutil.get_terminal_size((120, 24)).columns
+        if term_width is None
+        else term_width
+    )
+    plans_by_id = {p.plan_id.upper(): p for p in catalog.plans}
+
+    if catalog.plans:
+        seasons_str = (
+            ", ".join(f"S{s:02d}" for s in catalog.detected_seasons)
+            if catalog.detected_seasons
+            else "detected"
+        )
+        noun = "season" if len(catalog.detected_seasons) == 1 else "seasons"
+        print(
+            f"\nQuick Plans (TV Series — {len(catalog.detected_seasons)} {noun} "
+            f"detected: {seasons_str}):"
+        )
+        if width < NARROW_TERM_THRESHOLD:
+            sep_w = min(max(width, 40), NARROW_TERM_THRESHOLD - 1)
+            print("-" * sep_w)
+            for plan in catalog.plans:
+                warn = f" | ⚠ {plan.warning}" if plan.warning else ""
+                print(f"  {plan.plan_id:<4} {plan.title} — {plan.coverage_label}")
+                print(
+                    f"       {fmt_size(plan.total_size)} | min {plan.min_seeders}▲ | "
+                    f"{plan.tags_summary}{warn}"
+                )
+        else:
+            line_w = min(width, 108)
+            print(
+                f"  {'ID':<4}  {'Plan':<25}  {'Coverage':<21}  {'Tags':<20}  "
+                f"{'Total Size':>10}  {'Min Seeds':>9}"
+            )
+            print("  " + "-" * max(60, line_w - 2))
+            for plan in catalog.plans:
+                warn = f"  ⚠ {plan.warning}" if plan.warning else ""
+                print(
+                    f"  {plan.plan_id:<4}  {truncate(plan.title, 25):<25}  "
+                    f"{truncate(plan.coverage_label, 21):<21}  "
+                    f"{truncate(plan.tags_summary, 20):<20}  "
+                    f"{fmt_size(plan.total_size):>10}  {plan.min_seeders:>9}{warn}"
+                )
+
+    total_raw = (
+        len(catalog.complete_packs)
+        + sum(len(v) for v in catalog.season_packs.values())
+        + sum(len(v) for v in catalog.episodes_by_season.values())
+        + len(catalog.other_results)
+    )
+    remaining = max(0, limit)
+    shown: list[SearchResult] = []
+    any_hidden_eps = False
+
+    if catalog.complete_packs and remaining > 0:
+        pool = _filter_seeded(list(catalog.complete_packs))
+        ordered = sort_search_results(pool, sort_by, query=query, priority=priority)
+        ranks, _ = rank_recommendations(ordered, query=query, priority=priority)
+        kept = ordered[:remaining]
+        rows = [(f"★ {ranks[r]}" if r in ranks else "", r) for r in kept]
+        print("\nComplete Series:")
+        shown.extend(_print_tv_rows(rows, len(shown) + 1, "Rec", query, width))
+        remaining -= len(kept)
+
+    if catalog.season_packs and remaining > 0:
+        pack_rows: list[tuple[str, SearchResult]] = []
+        for s in sorted(catalog.season_packs):
+            pool = _filter_seeded(list(catalog.season_packs[s]))
+            ordered = sort_search_results(pool, sort_by, query=query, priority=priority)
+            ranks, _ = rank_recommendations(
+                ordered, query=query, priority=priority, top_n=2
+            )
+            for item in ordered:
+                badge = f"★ {ranks[item]}" if item in ranks else ""
+                pack_rows.append((badge, item))
+        kept_rows = pack_rows[:remaining]
+        if kept_rows:
+            print("\nSeason Packs:")
+            shown.extend(_print_tv_rows(kept_rows, len(shown) + 1, "Rec", query, width))
+            remaining -= len(kept_rows)
+
+    for s in sorted(catalog.episodes_by_season):
+        if remaining <= 0:
+            break
+        ep_rows, hidden = _select_capped_episodes(
+            list(catalog.episodes_by_season[s]),
+            query=query,
+            sort_by=sort_by,
+            priority=priority,
+            per_episode_cap=per_episode_cap,
+        )
+        if hidden > 0:
+            any_hidden_eps = True
+        kept_rows = ep_rows[:remaining]
+        if not kept_rows:
+            continue
+        suffix = (
+            f" (top {per_episode_cap} per episode; enter 'r' for all {total_raw} raw results)"
+            if hidden > 0 or len(ep_rows) > len(kept_rows)
+            else ""
+        )
+        print(f"\nEpisodes — Season {s}{suffix}:")
+        shown.extend(_print_tv_rows(kept_rows, len(shown) + 1, "Ep", query, width))
+        remaining -= len(kept_rows)
+
+    if catalog.other_results and remaining > 0:
+        pool = _filter_seeded(list(catalog.other_results))
+        ordered = sort_search_results(pool, sort_by, query=query, priority=priority)
+        other_cap = min(remaining, 5)
+        kept_rows = [("", r) for r in ordered[:other_cap]]
+        if kept_rows:
+            print("\nOther / Movies:")
+            shown.extend(
+                _print_tv_rows(kept_rows, len(shown) + 1, "Info", query, width)
+            )
+
+    if any_hidden_eps and total_raw > len(shown):
+        print(
+            f"\nShowing {len(shown)} of {total_raw} results (enter 'r' for raw flat table)."
+        )
+    else:
+        print()
+    return shown, plans_by_id
+
+
+def print_plan_preview(plan: TvPlan, query: str = "") -> None:
+    """Print the exact torrents included in a TV plan plus any gap warnings."""
+    print(
+        f"\nPlan {plan.plan_id} — {plan.title} "
+        f"({plan.coverage_label}, {fmt_size(plan.total_size)}):"
+    )
+    for slot in plan.slots:
+        item = slot.primary
+        tags = parse_release_traits(item.file_name, query=query).format_tags()
+        print(
+            f"  {slot.label:<8}  {truncate(item.file_name, 56):<56}  "
+            f"({fmt_size(item.file_size)}, {item.seeders} seeds, {tags})"
+        )
+    if plan.warning:
+        print(f"  ⚠ Note: {plan.warning}")
+    print()
