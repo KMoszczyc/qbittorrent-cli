@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import sys
 import time
@@ -27,6 +28,7 @@ from qbit_cli.utils import (
     truncate,
 )
 
+logger = logging.getLogger(__name__)
 NARROW_TERM_THRESHOLD = 100
 
 
@@ -375,6 +377,21 @@ def _select_capped_episodes(
     return rows, hidden
 
 
+def _resolve_episode_cap(
+    per_episode_cap: int | None,
+    distinct_episodes: int,
+    remaining: int,
+) -> int:
+    """Compute how many releases to show per episode based on available budget."""
+    if per_episode_cap is not None:
+        return per_episode_cap
+    if remaining <= 0:
+        return 0
+    if distinct_episodes <= 1:
+        return remaining
+    return max(2, min(5, remaining // distinct_episodes))
+
+
 def print_tv_search_view(
     catalog: TvCatalog,
     limit: int,
@@ -382,7 +399,7 @@ def print_tv_search_view(
     query: str = "",
     sort_by: str = "seeders",
     priority: str | None = None,
-    per_episode_cap: int = 2,
+    per_episode_cap: int | None = None,
     term_width: int | None = None,
 ) -> tuple[list[SearchResult], dict[str, TvPlan]]:
     """Print Quick Plans and grouped TV sections, returning (shown_items, plans_by_id)."""
@@ -436,6 +453,49 @@ def print_tv_search_view(
         + sum(len(v) for v in catalog.episodes_by_season.values())
         + len(catalog.other_results)
     )
+
+    if (
+        per_episode_cap is None
+        and not catalog.plans
+        and not catalog.complete_packs
+        and not catalog.season_packs
+        and not catalog.other_results
+        and len(catalog.episodes_by_season) == 1
+    ):
+        season, ep_items = next(iter(catalog.episodes_by_season.items()))
+        seeded_pool = _filter_seeded(list(ep_items))
+        distinct_keys = {parse_tv_info(r.file_name).episodes for r in seeded_pool}
+        if catalog.single_episode or len(distinct_keys) == 1:
+            ordered = sort_search_results(
+                list(ep_items), sort_by, query=query, priority=priority
+            )
+            if len(distinct_keys) == 1 and seeded_pool:
+                ep_label = parse_tv_info(seeded_pool[0].file_name).label()
+                header = f"Episodes — Season {season} ({ep_label}):"
+            else:
+                header = f"Episodes — Season {season}:"
+            print(f"\n{header}")
+            shown = print_search_table(
+                ordered,
+                limit,
+                query=query,
+                priority=priority,
+                term_width=width,
+            )
+            if total_raw > len(shown):
+                print(
+                    f"Showing {len(shown)} of {total_raw} results "
+                    "(use -n/--limit to show more, or 'r' for raw flat table)."
+                )
+            logger.debug(
+                "tv view single_episode=True season=%s shown=%d total_raw=%d limit=%d",
+                season,
+                len(shown),
+                total_raw,
+                limit,
+            )
+            return shown, plans_by_id
+
     remaining = max(0, limit)
     shown: list[SearchResult] = []
     any_hidden_eps = False
@@ -470,12 +530,17 @@ def print_tv_search_view(
     for s in sorted(catalog.episodes_by_season):
         if remaining <= 0:
             break
+        season_items = list(catalog.episodes_by_season[s])
+        distinct_keys = len(
+            {parse_tv_info(r.file_name).episodes for r in _filter_seeded(season_items)}
+        )
+        effective_cap = _resolve_episode_cap(per_episode_cap, distinct_keys, remaining)
         ep_rows, hidden = _select_capped_episodes(
-            list(catalog.episodes_by_season[s]),
+            season_items,
             query=query,
             sort_by=sort_by,
             priority=priority,
-            per_episode_cap=per_episode_cap,
+            per_episode_cap=effective_cap,
         )
         if hidden > 0:
             any_hidden_eps = True
@@ -483,7 +548,7 @@ def print_tv_search_view(
         if not kept_rows:
             continue
         suffix = (
-            f" (top {per_episode_cap} per episode; enter 'r' for all {total_raw} raw results)"
+            f" (top {effective_cap} per episode; enter 'r' for all {total_raw} raw results)"
             if hidden > 0 or len(ep_rows) > len(kept_rows)
             else ""
         )
@@ -508,6 +573,12 @@ def print_tv_search_view(
         )
     else:
         print()
+    logger.debug(
+        "tv view single_episode=False shown=%d total_raw=%d plans=%d",
+        len(shown),
+        total_raw,
+        len(plans_by_id),
+    )
     return shown, plans_by_id
 
 

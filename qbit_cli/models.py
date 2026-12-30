@@ -574,6 +574,7 @@ class TvCatalog:
     detected_seasons: tuple[int, ...] = ()
     plans: tuple[TvPlan, ...] = ()
     is_tv: bool = False
+    single_episode: bool = False
 
 
 @dataclass(frozen=True)

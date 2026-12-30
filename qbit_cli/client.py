@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import logging
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 
 from qbit_cli.models import ProbeResult, SearchResult, TorrentInfo
 from qbit_cli.utils import extract_search_id, find_new_hashes, probe_existing_torrent
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_SEARCH_PLUGINS = "enabled"
 DEFAULT_SEARCH_TIMEOUT = 10.0
 SEARCH_MIN_WAIT = 4.0
-SEARCH_PLATEAU_WINDOW = 2.5
+SEARCH_PLATEAU_WINDOW = 0.0
 SEARCH_RESULTS_LIMIT = 500
 
 
@@ -52,6 +55,7 @@ class QBitClient:
                 urllib.request.HTTPCookieProcessor(cookie_jar)
             )
         self._opener = opener
+        self.last_search_timed_out: bool = False
 
     def _request(self, method: str, url: str, data: bytes | None = None) -> str:
         req = urllib.request.Request(
@@ -60,8 +64,15 @@ class QBitClient:
             headers={"Referer": f"{self.base_url}/"},
             method=method,
         )
-        with self._opener.open(req, timeout=self.timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            logger.warning("HTTP error %s %s: %s", method, url, exc)
+            raise
+        except urllib.error.URLError as exc:
+            logger.warning("URL error %s %s: %s", method, url, exc)
+            raise
 
     def api_get(self, path: str, params: dict | None = None) -> str:
         """Send a GET request with query parameters to qBittorrent."""
@@ -86,6 +97,14 @@ class QBitClient:
         plugins: str = DEFAULT_SEARCH_PLUGINS,
     ) -> list[SearchResult]:
         """Run a qBittorrent search job, poll incrementally, filter errors, and clean up."""
+        self.last_search_timed_out = False
+        logger.info(
+            "search start query=%r plugins=%s max_wait=%.1fs plateau=%.1fs",
+            query,
+            plugins,
+            max_wait,
+            plateau_window,
+        )
         start_raw = self.api_post(
             "/api/v2/search/start",
             {"pattern": query, "plugins": plugins, "category": "all"},
@@ -95,13 +114,18 @@ class QBitClient:
         last_growth_ts = start_ts
         last_valid_total = 0
         raw_offset = 0
+        poll_count = 0
+        error_count = 0
+        stop_reason = "stopped"
         valid_results: list[SearchResult] = []
         try:
             while True:
                 time.sleep(poll_interval)
                 remaining = SEARCH_RESULTS_LIMIT - raw_offset
                 if remaining <= 0:
+                    stop_reason = "limit_reached"
                     break
+                poll_count += 1
                 results_data = json.loads(
                     self.api_get(
                         "/api/v2/search/results",
@@ -112,12 +136,27 @@ class QBitClient:
                 raw_offset += len(batch)
                 for raw_item in batch:
                     item = SearchResult.from_api(raw_item)
-                    if not item.is_plugin_error:
+                    if item.is_plugin_error:
+                        error_count += 1
+                    else:
                         valid_results.append(item)
-                if (
-                    results_data.get("status") != "Running"
-                    or raw_offset >= SEARCH_RESULTS_LIMIT
-                ):
+                status = results_data.get("status")
+                if batch or status != "Running":
+                    logger.debug(
+                        "search id=%s poll=%d elapsed=%.2fs status=%s batch=%d valid=%d errors=%d",
+                        search_id,
+                        poll_count,
+                        time.monotonic() - start_ts,
+                        status,
+                        len(batch),
+                        len(valid_results),
+                        error_count,
+                    )
+                if status != "Running":
+                    stop_reason = "stopped"
+                    break
+                if raw_offset >= SEARCH_RESULTS_LIMIT:
+                    stop_reason = "limit_reached"
                     break
                 if max_wait > 0:
                     now = time.monotonic()
@@ -128,13 +167,32 @@ class QBitClient:
                         last_growth_ts = now
                     effective_min_wait = min(min_wait, max_wait)
                     if elapsed >= max_wait:
+                        self.last_search_timed_out = True
+                        stop_reason = "timeout"
                         break
                     if (
-                        elapsed >= effective_min_wait
+                        plateau_window > 0
+                        and elapsed >= effective_min_wait
                         and valid_total > 0
                         and (now - last_growth_ts) >= plateau_window
                     ):
+                        self.last_search_timed_out = True
+                        stop_reason = "plateau"
                         break
+            engine_counts = Counter(r.engine_name or "unknown" for r in valid_results)
+            engine_summary = ", ".join(
+                f"{name}={count}" for name, count in sorted(engine_counts.items())
+            )
+            logger.info(
+                "search done id=%s reason=%s elapsed=%.2fs polls=%d valid=%d errors=%d engines=%s",
+                search_id,
+                stop_reason,
+                time.monotonic() - start_ts,
+                poll_count,
+                len(valid_results),
+                error_count,
+                engine_summary or "none",
+            )
             return valid_results
         finally:
             for cleanup_path in ("/api/v2/search/stop", "/api/v2/search/delete"):
@@ -252,32 +310,66 @@ class QBitClient:
             if not discovered_new and expected:
                 existing_probe = probe_existing_torrent(current, expected)
                 if existing_probe is not None:
+                    logger.info(
+                        "verify_added_torrent ok=%s hashes=%d reason=%r",
+                        existing_probe.ok,
+                        len(existing_probe.hashes),
+                        existing_probe.reason,
+                    )
                     return existing_probe
 
             if discovered_new:
                 targets = [t for t in current if t.hash in discovered_new]
                 if targets and all(t.is_failed_state for t in targets):
                     self.delete_torrents(discovered_new, delete_files=True)
-                    return ProbeResult(
+                    probe = ProbeResult(
                         ok=False,
                         hashes=set(),
                         reason=f"Torrent entered '{targets[0].state}' state",
                     )
+                    logger.info(
+                        "verify_added_torrent ok=%s hashes=%d reason=%r",
+                        probe.ok,
+                        len(probe.hashes),
+                        probe.reason,
+                    )
+                    return probe
                 if any(t.has_live_swarm for t in targets):
-                    return ProbeResult(ok=True, hashes=discovered_new)
+                    probe = ProbeResult(ok=True, hashes=discovered_new)
+                    logger.info(
+                        "verify_added_torrent ok=%s hashes=%d reason=%r",
+                        probe.ok,
+                        len(probe.hashes),
+                        probe.reason,
+                    )
+                    return probe
 
             now = time.monotonic()
             if not discovered_new and now >= start + appear_timeout:
-                return ProbeResult(
+                probe = ProbeResult(
                     ok=False,
                     hashes=set(),
                     reason="Torrent failed to appear in qBittorrent",
                 )
+                logger.info(
+                    "verify_added_torrent ok=%s hashes=%d reason=%r",
+                    probe.ok,
+                    len(probe.hashes),
+                    probe.reason,
+                )
+                return probe
             if discovered_new and now >= start + meta_timeout:
                 self.delete_torrents(discovered_new, delete_files=True)
-                return ProbeResult(
+                probe = ProbeResult(
                     ok=False,
                     hashes=set(),
                     reason="No metadata or active seeds found",
                 )
+                logger.info(
+                    "verify_added_torrent ok=%s hashes=%d reason=%r",
+                    probe.ok,
+                    len(probe.hashes),
+                    probe.reason,
+                )
+                return probe
             time.sleep(poll_interval)

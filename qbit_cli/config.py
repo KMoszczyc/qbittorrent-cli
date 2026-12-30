@@ -46,6 +46,11 @@ def default_log_path() -> str:
     return os.path.join(default_config_dir(), "qsubs.log")
 
 
+def default_qbit_log_path() -> str:
+    """Return the default path to qbit.log."""
+    return os.path.join(default_config_dir(), "qbit.log")
+
+
 def parse_languages(raw: str | Iterable[str] | None) -> tuple[str, ...]:
     """Normalize language codes into a deduplicated lowercase tuple."""
     if raw is None:

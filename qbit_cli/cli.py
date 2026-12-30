@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 import urllib.error
 
@@ -19,6 +20,7 @@ from qbit_cli.display import (
     print_tv_search_view,
     watch_torrents,
 )
+from qbit_cli.logging_setup import configure_logging
 from qbit_cli.models import (
     PRIORITY_PROFILES,
     AddTorrentResult,
@@ -59,6 +61,7 @@ from qbit_cli.utils import (
 
 DEFAULT_SEARCH_LIMIT = 35
 AUTO_MAX_ATTEMPTS = 5
+logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -186,6 +189,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-watch",
         action="store_true",
         help="Do not open live progress after queuing a torrent",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Also print debug logs to stderr",
+    )
+    parser.add_argument(
+        "--log-file",
+        default=None,
+        metavar="PATH",
+        help="Write diagnostic logs to PATH (default: ~/.config/qbit-cli/qbit.log)",
     )
     return parser
 
@@ -559,11 +574,12 @@ def _run_tv_interactive(
     shown, plans_by_id = _render()
 
     while True:
-        prompt = (
-            "Select torrent #(s) (e.g. 1, 1,3, 1-4, r=tv view, Enter=quit): "
-            if raw_view
-            else "Select plan or torrent #(s) (e.g. S1, S1E, 1, 1,3, 1-4, r=raw, Enter=quit): "
-        )
+        if raw_view:
+            prompt = "Select torrent #(s) (e.g. 1, 1,3, 1-4, r=tv view, Enter=quit): "
+        elif plans_by_id:
+            prompt = "Select plan or torrent #(s) (e.g. S1, S1E, 1, 1,3, 1-4, r=raw, Enter=quit): "
+        else:
+            prompt = "Select torrent #(s) (e.g. 1, 1,3, 1-4, r=raw, Enter=quit): "
         try:
             pick = input(prompt).strip()
         except EOFError:
@@ -697,14 +713,41 @@ def run_search(
     )
     print(f"Searching for '{query}' (sorted by {sort_by}, profile: {mode})...")
     queries = build_search_queries(query, scope)
+    logger.info(
+        "run_search query=%r mode=%s scope=%s queries=%s",
+        query,
+        mode,
+        scope,
+        queries,
+    )
     raw_results, effective_query = _search_with_fallbacks(
         client, queries, max_wait=search_timeout, plugins=plugins
     )
     if not raw_results:
+        logger.info("run_search no results for query=%r", query)
         print("No results found.")
         return 0
 
-    if should_use_tv_mode(raw_results, scope, flat=flat):
+    if getattr(client, "last_search_timed_out", False) is True:
+        engines = sorted({r.engine_name for r in raw_results if r.engine_name})
+        source_note = f" from {', '.join(engines)}" if engines else ""
+        msg = (
+            f"Note: search reached {search_timeout:g}s timeout while some trackers "
+            f"were still running ({len(raw_results)} results{source_note}; "
+            "use --timeout 0 to wait for all)."
+        )
+        logger.warning(msg)
+        print(msg)
+
+    top_summary = [
+        (r.file_name, r.seeders, r.file_size, r.engine_name or "unknown")
+        for r in raw_results[:10]
+    ]
+    logger.debug("run_search raw_count=%d top10=%r", len(raw_results), top_summary)
+
+    use_tv = should_use_tv_mode(raw_results, scope, flat=flat)
+    logger.debug("run_search tv_mode=%s flat=%s", use_tv, flat)
+    if use_tv:
         scoped_results = raw_results
         if scope.seasons or scope.episodes or scope.all_seasons:
             filtered = filter_results_by_scope(raw_results, scope)
@@ -712,6 +755,7 @@ def run_search(
                 scoped_results = filtered
             else:
                 print("No results matched requested TV filter; showing all results.")
+        logger.debug("run_search scoped_count=%d", len(scoped_results))
 
         tried_ids: set[int] = set()
         if auto:
@@ -874,6 +918,24 @@ def main(
     """Parse CLI arguments and dispatch to list, watch, add, or search command."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    configure_logging(log_path=args.log_file, verbose=args.verbose)
+    logger.info(
+        "qbit start list=%s add=%s watch=%s query=%r sort=%s priority=%s "
+        "timeout=%s plugins=%s season=%s episode=%s limit=%s flat=%s auto=%s",
+        args.list,
+        args.add is not None,
+        args.watch,
+        " ".join(args.query) if args.add is None else "<redacted>",
+        args.sort,
+        args.priority or ("remux" if args.remux else "quality"),
+        args.timeout,
+        args.plugins,
+        args.season,
+        args.episode,
+        args.limit,
+        args.flat,
+        args.auto,
+    )
     client = QBitClient(base_url)
     destinations = parse_destinations(raw_destinations)
 
@@ -954,5 +1016,6 @@ def main(
             flat=args.flat,
         )
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
+        logger.exception("Command failed talking to %s", base_url)
         print(f"Error connecting to qBittorrent at {base_url}: {exc}", file=sys.stderr)
         return 1

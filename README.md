@@ -39,7 +39,7 @@ ln -sfn "$(pwd)/qsubs.sh" ~/.local/bin/qsubs
 * `-A`, `--auto` — Automatically pick, queue, and verify the best torrent (tries up to top 5 candidates; infers `Series` vs `Movies` when `-d` is omitted; falls back to the interactive table on a TTY if all 5 fail).
 * `-p`, `--priority {quality,remux,fast,small}` — Scoring priority profile: `quality` (default), `remux`, `fast`, or `small`.
 * `-R`, `--remux` — Shorthand for `--priority remux` (40–100 GB lossless movie target, rewards `TrueHD`/`FLAC`/`PCM`).
-* `--timeout SECONDS` — Max search wait in seconds before early cutoff (default: `4`; `0` waits for all tracker plugins).
+* `--timeout SECONDS` — Max search wait in seconds before early cutoff (default: `10`; `0` waits for all tracker plugins).
 * `-s`, `--sort {seeders,name,size,best}` — Sort the remaining search results below the pinned top 5 by `seeders`, `name`, `size`, or algorithm score `best` (default: `seeders`).
 * `-S`, `--season SPEC` — Target TV season(s): e.g. `1`, `1-3`, `1,3`, or `all`.
 * `-E`, `--episode SPEC` — Target TV episode(s): e.g. `4`, `1-3`, or `1,3,5`.
@@ -52,11 +52,13 @@ ln -sfn "$(pwd)/qsubs.sh" ~/.local/bin/qsubs
 * `--filter {completed,downloading,all}` — Filter used with `--list` (default: `completed`).
 * `-w`, `--watch` — Watch active downloads live in the terminal without starting a search.
 * `--no-watch` — Queue a torrent from search without opening the live progress view.
+* `-v`, `--verbose` — Also print debug logs to stderr.
+* `--log-file PATH` — Write diagnostic logs to `PATH` (default: `~/.config/qbit-cli/qbit.log`, rotated at ~1 MB × 3 backups).
 * `-h`, `--help` — Show help message and exit.
 
 ## How Scoring Works
 
-Searches poll qBittorrent every `0.2s` and stop early once results plateau for `1.0s` (after at least `2.0s`) or hit `--timeout` (default `4s`, `0` waits for every plugin), fetching up to `500` results.
+Searches poll qBittorrent every `0.2s` until all enabled plugins finish or `--timeout` (default `10s`, `0` waits for every plugin) is reached, fetching up to `500` results. If a search hits the timeout while trackers are still running, a note shows which plugins responded and suggests `--timeout 0`. Diagnostic details (poll counts, stop reason, per-plugin result counts, TV grouping) are written to `~/.config/qbit-cli/qbit.log` (override with `--log-file` or `QBIT_LOG_PATH`).
 
 ### Table Layout & Tags
 * **Columns**: `ID`, `Rec` (`★ 1`–`★ 5`), `Name`, `Tags`, `Size`, `Seeds`, and `Uploaded` (`YYYY-MM-DD` from qBittorrent's `pubDate`, or `-` if a tracker's search plugin does not report upload dates — update plugins via *Search → Search plugins… → Check for updates* in qBittorrent WebUI).

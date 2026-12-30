@@ -369,3 +369,107 @@ def test_print_plan_preview_shows_warning(capsys: pytest.CaptureFixture[str]) ->
     assert "Plan S1E" in out
     assert "E01" in out and "E03" in out
     assert "missing E02" in out
+
+
+@pytest.mark.parametrize(
+    ("explicit_cap", "distinct_episodes", "remaining", "expected"),
+    [
+        (2, 1, 35, 2),
+        (0, 5, 35, 0),
+        (None, 1, 0, 0),
+        (None, 1, 35, 35),
+        (None, 2, 35, 5),
+        (None, 3, 35, 5),
+        (None, 8, 35, 4),
+        (None, 10, 35, 3),
+        (None, 20, 35, 2),
+    ],
+)
+def test_resolve_episode_cap(
+    explicit_cap: int | None,
+    distinct_episodes: int,
+    remaining: int,
+    expected: int,
+) -> None:
+    from qbit_cli.display import _resolve_episode_cap
+
+    assert _resolve_episode_cap(explicit_cap, distinct_episodes, remaining) == expected
+
+
+def test_print_tv_search_view_single_episode_uses_ranked_table(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from qbit_cli.display import print_tv_search_view
+    from qbit_cli.models import TvScope
+    from qbit_cli.tv import build_tv_catalog
+
+    items = [
+        SearchResult(
+            f"Harry Potter S01E02 2160p AMZN WEB-DL DDP5.1 H265 v{i}",
+            int(6.5 * GIB),
+            500 - i * 10,
+            5,
+            f"magnet:?4k{i}",
+            "",
+        )
+        for i in range(4)
+    ] + [
+        SearchResult(
+            f"Harry Potter S01E02 1080p WEB-DL H264 AAC v{i}",
+            int(1.8 * GIB),
+            200 - i * 10,
+            3,
+            f"magnet:?1080{i}",
+            "",
+        )
+        for i in range(4)
+    ]
+    scope = TvScope(seasons=(1,), episodes=(2,), explicit=True)
+    catalog = build_tv_catalog(
+        items, query="harry potter s01e02", priority="quality", scope=scope
+    )
+    shown, plans = print_tv_search_view(
+        catalog,
+        limit=6,
+        query="harry potter s01e02",
+        priority="quality",
+        term_width=120,
+    )
+    out = capsys.readouterr().out
+    assert plans == {}
+    assert "Episodes — Season 1 (E02):" in out
+    assert "★ 1" in out
+    assert len(shown) == 6
+    assert "Showing 6 of 8 results" in out
+
+
+def test_print_tv_search_view_multi_episode_adaptive_cap(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from qbit_cli.display import print_tv_search_view
+    from qbit_cli.models import TvScope
+    from qbit_cli.tv import build_tv_catalog
+
+    items = [
+        SearchResult(
+            f"Show S01E0{ep} 1080p WEB-DL H265 v{v}",
+            int(1.5 * GIB),
+            100 - v,
+            2,
+            f"magnet:?{ep}_{v}",
+            "",
+        )
+        for ep in (1, 2)
+        for v in range(6)
+    ]
+    catalog = build_tv_catalog(items, query="show", priority="quality", scope=TvScope())
+    shown, _plans = print_tv_search_view(
+        catalog,
+        limit=35,
+        query="show",
+        priority="quality",
+        term_width=120,
+    )
+    out = capsys.readouterr().out
+    assert "top 5 per episode" in out
+    assert len(shown) == 10

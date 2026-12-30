@@ -16,6 +16,7 @@ from qbit_cli.config import (
     default_config_dir,
     default_config_path,
     default_log_path,
+    default_qbit_log_path,
     default_token_cache_path,
     load_cached_token,
     load_config,
@@ -33,6 +34,7 @@ def test_default_paths_use_xdg_config_home(monkeypatch: pytest.MonkeyPatch) -> N
         os.path.join("qbit-cli", "token_cache.json")
     )
     assert default_log_path().endswith(os.path.join("qbit-cli", "qsubs.log"))
+    assert default_qbit_log_path().endswith(os.path.join("qbit-cli", "qbit.log"))
 
 
 @pytest.mark.parametrize(

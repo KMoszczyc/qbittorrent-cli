@@ -374,6 +374,7 @@ def test_build_tv_catalog_multi_season_mix_and_single_ep_omits_plans() -> None:
     ]
     catalog = build_tv_catalog(items, query="show", priority="quality", scope=TvScope())
     assert [p.plan_id for p in catalog.plans] == ["A", "S1", "S2E"]
+    assert catalog.single_episode is False
     assert catalog.plans[0].title == "All seasons (best mix)"
     assert len(catalog.plans[0].slots) == 3
 
@@ -382,6 +383,7 @@ def test_build_tv_catalog_multi_season_mix_and_single_ep_omits_plans() -> None:
         items, query="show", priority="quality", scope=single_ep_scope
     )
     assert single_ep_catalog.plans == ()
+    assert single_ep_catalog.single_episode is True
     auto_single = select_auto_tv_plan(
         single_ep_catalog, single_ep_scope, "show", "quality"
     )

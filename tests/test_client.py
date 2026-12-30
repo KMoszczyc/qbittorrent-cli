@@ -628,3 +628,79 @@ def test_search_torrents_filters_plugin_errors_without_early_plateau(
     assert "offset=1" in results_calls[1]
     assert "offset=1" in results_calls[5]
     assert [r.file_name for r in results] == expected_names
+
+
+@pytest.mark.parametrize(
+    ("max_wait", "stop_poll_index", "expected_timed_out", "expected_count"),
+    [
+        # Fast tracker arrives at 0.5s, slow tracker finishes at 6.0s -> default plateau=0.0 waits!
+        (10.0, 12, False, 2),
+        # Search stays Running past max_wait -> sets last_search_timed_out=True.
+        (5.0, None, True, 1),
+    ],
+)
+def test_search_torrents_default_no_premature_plateau(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    max_wait: float,
+    stop_poll_index: int | None,
+    expected_timed_out: bool,
+    expected_count: int,
+) -> None:
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    monkeypatch.setattr("qbit_cli.client.time.sleep", fake_sleep)
+    monkeypatch.setattr("qbit_cli.client.time.monotonic", lambda: clock["now"])
+
+    fast_row = {
+        "fileName": "Fast.1080p.mkv",
+        "fileSize": 1024,
+        "nbSeeders": 40,
+        "nbLeechers": 2,
+        "fileUrl": "magnet:?xt=fast",
+        "descrLink": "",
+        "engineName": "fastplugin",
+    }
+    slow_row = {
+        "fileName": "Slow.2160p.mkv",
+        "fileSize": 4096,
+        "nbSeeders": 600,
+        "nbLeechers": 10,
+        "fileUrl": "magnet:?xt=slow",
+        "descrLink": "",
+        "engineName": "slowplugin",
+    }
+
+    responses = [json.dumps({"id": 77})]
+    total_polls = stop_poll_index if stop_poll_index is not None else 20
+    for idx in range(1, total_polls + 1):
+        if idx == 1:
+            responses.append(json.dumps({"status": "Running", "results": [fast_row]}))
+        elif stop_poll_index is not None and idx == stop_poll_index:
+            responses.append(json.dumps({"status": "Stopped", "results": [slow_row]}))
+        else:
+            responses.append(json.dumps({"status": "Running", "results": []}))
+    responses.extend(["", ""])
+
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("qbit_cli"), "propagate", True)
+    client, _recorded = _make_client(responses)
+    with caplog.at_level("INFO", logger="qbit_cli.client"):
+        results = client.search_torrents(
+            "harry potter s01e02",
+            poll_interval=0.5,
+            max_wait=max_wait,
+        )
+
+    assert len(results) == expected_count
+    assert client.last_search_timed_out is expected_timed_out
+    assert "fastplugin=1" in caplog.text
+    if expected_count == 2:
+        assert "slowplugin=1" in caplog.text
+        assert "reason=stopped" in caplog.text
+    else:
+        assert "reason=timeout" in caplog.text

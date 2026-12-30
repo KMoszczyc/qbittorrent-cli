@@ -56,6 +56,10 @@ DESTINATIONS = {
             ["--priority", "small", "dune"],
             {"priority": "small", "query": ["dune"]},
         ),
+        (
+            ["-v", "--log-file", "/tmp/qbit.log", "dune"],
+            {"verbose": True, "log_file": "/tmp/qbit.log", "query": ["dune"]},
+        ),
         (["-l"], {"query": [], "list": True, "filter": "completed", "limit": None}),
         (
             ["--list", "--filter", "all", "-n", "5"],
@@ -1032,3 +1036,100 @@ def test_run_search_flat_disables_tv_grouping(
     )
     assert code == 0
     assert "Quick Plans" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("timed_out", "engine_name", "expect_note", "expect_engine"),
+    [
+        (True, "1337x", True, True),
+        (True, "", True, False),
+        (False, "1337x", False, False),
+    ],
+)
+def test_run_search_timeout_notice(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    timed_out: bool,
+    engine_name: str,
+    expect_note: bool,
+    expect_engine: bool,
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.last_search_timed_out = timed_out
+    client.search_torrents.return_value = [
+        SearchResult(
+            "Dune 2024 2160p WEB-DL H265",
+            int(12.0 * GIB),
+            120,
+            5,
+            "magnet:?xt=urn:btih:1",
+            "",
+            engine_name=engine_name,
+        )
+    ]
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    code = cli.run_search(
+        client=client,
+        query="dune 2024",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+        search_timeout=10.0,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert ("Note: search reached 10s timeout" in out) is expect_note
+    assert ("from 1337x" in out) is expect_engine
+
+
+def test_run_search_single_episode_prompt_omits_plans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dests = {
+        "1": Destination("1", "Movies", "/media/plex/Movies"),
+        "2": Destination("2", "Series", "/media/plex/Series"),
+    }
+    client = MagicMock()
+    client.last_search_timed_out = False
+    client.search_torrents.return_value = [
+        SearchResult(
+            "Show S01E02 2160p WEB-DL H265",
+            int(6.0 * GIB),
+            300,
+            5,
+            "magnet:?xt=urn:btih:1",
+            "",
+        ),
+        SearchResult(
+            "Show S01E02 1080p WEB-DL H264",
+            int(1.8 * GIB),
+            120,
+            2,
+            "magnet:?xt=urn:btih:2",
+            "",
+        ),
+    ]
+    seen_prompts: list[str] = []
+
+    def _fake_input(prompt: str) -> str:
+        seen_prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr("builtins.input", _fake_input)
+    code = cli.run_search(
+        client=client,
+        query="show s01e02",
+        sort_by="seeders",
+        limit=20,
+        destinations=dests,
+        watch=False,
+    )
+    assert code == 0
+    assert seen_prompts
+    assert "S1, S1E" not in seen_prompts[0]
+    assert "Select torrent #(s)" in seen_prompts[0]

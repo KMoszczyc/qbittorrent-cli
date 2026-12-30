@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 
@@ -15,6 +16,8 @@ from qbit_cli.models import (
     TvScope,
 )
 from qbit_cli.scoring import parse_release_traits, score_search_result
+
+logger = logging.getLogger(__name__)
 
 _GIB = 1024**3
 _MAX_SEASON = 50
@@ -623,7 +626,7 @@ def build_tv_catalog(
     ranked_complete = _rank_eligible(complete_packs, query, priority)
 
     if scope.episodes and len(scope.episodes) == 1:
-        return TvCatalog(
+        catalog = TvCatalog(
             complete_packs=tuple(complete_packs),
             season_packs=season_packs,
             episodes_by_season=episodes_by_season,
@@ -631,7 +634,20 @@ def build_tv_catalog(
             detected_seasons=detected_seasons,
             plans=(),
             is_tv=True,
+            single_episode=True,
         )
+        logger.debug(
+            "build_tv_catalog seasons=%s complete=%d season_packs=%d episodes=%d "
+            "other=%d plans=%d single_episode=%s",
+            detected_seasons,
+            len(complete_packs),
+            sum(len(v) for v in season_packs.values()),
+            sum(len(v) for v in episodes_by_season.values()),
+            len(other_results),
+            0,
+            True,
+        )
+        return catalog
 
     if scope.episodes and len(scope.episodes) > 1:
         for s in detected_seasons:
@@ -646,7 +662,7 @@ def build_tv_catalog(
             )
             if ep_plan is not None:
                 plans.append(ep_plan)
-        return TvCatalog(
+        catalog = TvCatalog(
             complete_packs=tuple(complete_packs),
             season_packs=season_packs,
             episodes_by_season=episodes_by_season,
@@ -655,6 +671,18 @@ def build_tv_catalog(
             plans=tuple(plans),
             is_tv=True,
         )
+        logger.debug(
+            "build_tv_catalog seasons=%s complete=%d season_packs=%d episodes=%d "
+            "other=%d plans=%d single_episode=%s",
+            detected_seasons,
+            len(complete_packs),
+            sum(len(v) for v in season_packs.values()),
+            sum(len(v) for v in episodes_by_season.values()),
+            len(other_results),
+            len(plans),
+            False,
+        )
+        return catalog
 
     pack_plans: dict[int, TvPlan] = {}
     ep_plans: dict[int, TvPlan] = {}
@@ -757,7 +785,7 @@ def build_tv_catalog(
             if s in ep_plans:
                 plans.append(ep_plans[s])
 
-    return TvCatalog(
+    catalog = TvCatalog(
         complete_packs=tuple(complete_packs),
         season_packs=season_packs,
         episodes_by_season=episodes_by_season,
@@ -766,6 +794,18 @@ def build_tv_catalog(
         plans=tuple(plans),
         is_tv=True,
     )
+    logger.debug(
+        "build_tv_catalog seasons=%s complete=%d season_packs=%d episodes=%d "
+        "other=%d plans=%d single_episode=%s",
+        detected_seasons,
+        len(complete_packs),
+        sum(len(v) for v in season_packs.values()),
+        sum(len(v) for v in episodes_by_season.values()),
+        len(other_results),
+        len(plans),
+        False,
+    )
+    return catalog
 
 
 def select_auto_tv_plan(
