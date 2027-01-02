@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import email.utils
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
 PRIORITY_PROFILES: tuple[str, ...] = ("quality", "remux", "fast", "small")
 DEFAULT_PRIORITY = "quality"
+DONE_ARCHIVE_SECONDS = 7 * 86400
+FINALE_QUIET_SECONDS = 21 * 86400
+SCHEDULE_REFRESH_SECONDS = 86400
+LIVE_4K_PATIENCE_SECONDS = 18 * 3600
+ANIME_DUB_PATIENCE_SECONDS = 6 * 3600
 
 SAFE_TEXT_SUBTITLE_CODECS: frozenset[str] = frozenset(
     {"subrip", "srt", "webvtt", "mov_text"}
@@ -258,6 +264,8 @@ class ReleaseTraits:
     remastered: bool = False
     media_kind: str = "movie"
     is_junk: bool = False
+    is_dual_audio: bool = False
+    is_english_dub: bool = False
 
     def format_tags(self) -> str:
         """Render a compact summary badge for display in search tables."""
@@ -284,6 +292,10 @@ class ReleaseTraits:
             tokens.append("DTS!")
         elif self.audio_codec:
             tokens.append(self.audio_codec)
+        if self.is_dual_audio:
+            tokens.append("DUAL")
+        elif self.is_english_dub:
+            tokens.append("DUB")
         return " ".join(tokens) if tokens else "-"
 
 
@@ -584,3 +596,348 @@ class SelectionAction:
     kind: str  # "quit", "raw", "plan", "indices", "invalid"
     plan_id: str = ""
     indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class ShowCandidate:
+    """A normalized TV or anime show candidate returned by a schedule provider."""
+
+    provider: str
+    provider_id: str
+    title: str
+    aliases: tuple[str, ...] = ()
+    year: int | None = None
+    is_anime: bool = False
+    status: str = ""
+    network: str = ""
+    seasons_available: tuple[int, ...] = ()
+    default_season: int = 1
+    match_score: float = 0.0
+
+
+@dataclass(frozen=True)
+class EpisodeSchedule:
+    """Scheduled episode metadata returned by a TV or anime provider."""
+
+    season: int
+    episode: int
+    title: str = ""
+    airstamp: float | None = None
+    airdate: str = ""
+    absolute_episode: int | None = None
+
+
+def _opt_float(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass
+class TrackedEpisode:
+    """Persistent state for a single tracked episode within a season."""
+
+    episode: int
+    title: str = ""
+    airstamp: float | None = None
+    airdate: str = ""
+    state: str = "upcoming"
+    attempts: int = 0
+    next_check_at: float | None = None
+    first_fallback_seen_at: float | None = None
+    downloaded_hash: str = ""
+    downloaded_name: str = ""
+    downloaded_res: str = ""
+    absolute_episode: int | None = None
+
+    def is_terminal(self) -> bool:
+        """Return True when no further searches are needed for this episode."""
+        return self.state in {"downloaded", "skipped_existing"}
+
+    def is_aired(self, now: float) -> bool:
+        """Return True if the episode has aired or is active for unscheduled probing."""
+        if self.airstamp is not None:
+            return self.airstamp <= now
+        return self.state != "upcoming"
+
+    def is_due(self, now: float) -> bool:
+        """Return True when this episode should be searched on the current tick."""
+        if self.is_terminal():
+            return False
+        if not self.is_aired(now):
+            return False
+        return self.next_check_at is None or self.next_check_at <= now
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize episode state to a JSON-compatible dictionary."""
+        return {
+            "episode": self.episode,
+            "title": self.title,
+            "airstamp": self.airstamp,
+            "airdate": self.airdate,
+            "state": self.state,
+            "attempts": self.attempts,
+            "next_check_at": self.next_check_at,
+            "first_fallback_seen_at": self.first_fallback_seen_at,
+            "downloaded_hash": self.downloaded_hash,
+            "downloaded_name": self.downloaded_name,
+            "downloaded_res": self.downloaded_res,
+            "absolute_episode": self.absolute_episode,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> TrackedEpisode:
+        """Deserialize episode state from a dictionary."""
+        return cls(
+            episode=int(data["episode"]),
+            title=str(data.get("title") or ""),
+            airstamp=_opt_float(data.get("airstamp")),
+            airdate=str(data.get("airdate") or ""),
+            state=str(data.get("state") or "upcoming"),
+            attempts=int(data.get("attempts") or 0),
+            next_check_at=_opt_float(data.get("next_check_at")),
+            first_fallback_seen_at=_opt_float(data.get("first_fallback_seen_at")),
+            downloaded_hash=str(data.get("downloaded_hash") or ""),
+            downloaded_name=str(data.get("downloaded_name") or ""),
+            downloaded_res=str(data.get("downloaded_res") or ""),
+            absolute_episode=_opt_int(data.get("absolute_episode")),
+        )
+
+
+@dataclass
+class TrackedSeason:
+    """Persistent state for a single tracked TV or anime season."""
+
+    track_id: int
+    title: str
+    season: int
+    provider: str
+    provider_id: str
+    save_path: str
+    aliases: tuple[str, ...] = ()
+    is_anime: bool = False
+    expects_4k: bool | None = None
+    res_override: str | None = None
+    dub_only: bool = False
+    priority: str = DEFAULT_PRIORITY
+    status: str = "active"
+    created_at: float = 0.0
+    completed_at: float | None = None
+    last_schedule_sync_at: float = 0.0
+    provider_ended: bool = False
+    episodes: dict[int, TrackedEpisode] = field(default_factory=dict)
+
+    def effective_expects_4k(self) -> bool:
+        """Return whether this season should wait for 2160p before falling back to 1080p."""
+        if self.res_override == "2160p":
+            return True
+        if self.res_override == "1080p" or self.is_anime:
+            return False
+        return True if self.expects_4k is None else bool(self.expects_4k)
+
+    def update_adaptive_4k(self) -> None:
+        """Learn whether a brand-new live-action season releases in 4K or 1080p only."""
+        if self.is_anime or self.res_override is not None:
+            return
+        downloaded = [ep for ep in self.episodes.values() if ep.state == "downloaded"]
+        if any(ep.downloaded_res == "2160p" for ep in downloaded):
+            self.expects_4k = True
+            return
+        if self.expects_4k is None and len(downloaded) >= 2:
+            if all(ep.downloaded_res == "1080p" for ep in downloaded):
+                ep1 = self.episodes.get(1)
+                ep2 = self.episodes.get(2)
+                if (
+                    ep1 is not None
+                    and ep2 is not None
+                    and ep1.state == "downloaded"
+                    and ep2.state == "downloaded"
+                ) or len(downloaded) >= 2:
+                    self.expects_4k = False
+
+    def needs_schedule_refresh(self, now: float) -> bool:
+        """Return True when the provider schedule is stale (>24h old)."""
+        return (
+            self.status == "active"
+            and self.provider != "unscheduled"
+            and (now - self.last_schedule_sync_at) >= SCHEDULE_REFRESH_SECONDS
+        )
+
+    def due_episodes(self, now: float) -> list[TrackedEpisode]:
+        """Return all episodes due for searching, ordered by episode number."""
+        return [
+            self.episodes[num]
+            for num in sorted(self.episodes)
+            if self.episodes[num].is_due(now)
+        ]
+
+    def progress_counts(self) -> tuple[int, int]:
+        """Return (completed_or_skipped_count, total_episode_count)."""
+        total = len(self.episodes)
+        done = sum(1 for ep in self.episodes.values() if ep.is_terminal())
+        return done, total
+
+    def next_upcoming_episode(self, now: float) -> TrackedEpisode | None:
+        """Return the earliest non-terminal upcoming episode by airstamp then number."""
+        pending = [ep for ep in self.episodes.values() if not ep.is_terminal()]
+        if not pending:
+            return None
+        future = [ep for ep in pending if ep.airstamp is not None and ep.airstamp > now]
+        if future:
+            return min(future, key=lambda ep: (ep.airstamp or 0.0, ep.episode))
+        return min(
+            pending,
+            key=lambda ep: (
+                ep.airstamp if ep.airstamp is not None else float("inf"),
+                ep.episode,
+            ),
+        )
+
+    def is_visible_by_default(self, now: float) -> bool:
+        """Return True if active or completed within the 7-day archive window."""
+        if self.status == "active":
+            return True
+        if self.completed_at is None:
+            return False
+        return (now - self.completed_at) <= DONE_ARCHIVE_SECONDS
+
+    def refresh_completion_status(self, now: float) -> bool:
+        """Mark the season completed when all episodes are terminal and finale settled."""
+        if not self.episodes or any(
+            not ep.is_terminal() for ep in self.episodes.values()
+        ):
+            self.status = "active"
+            self.completed_at = None
+            return False
+
+        if self.provider_ended:
+            self.status = "completed"
+            self.completed_at = self.completed_at or now
+            return True
+
+        has_future_or_tba = any(
+            ep.airstamp is None or ep.airstamp > now for ep in self.episodes.values()
+        )
+        if has_future_or_tba:
+            return False
+
+        max_airstamp = max((ep.airstamp or 0.0) for ep in self.episodes.values())
+        if max_airstamp > 0.0 and (now - max_airstamp) >= FINALE_QUIET_SECONDS:
+            self.status = "completed"
+            self.completed_at = self.completed_at or now
+            return True
+        return False
+
+    def merge_schedule(
+        self,
+        schedule: Iterable[EpisodeSchedule],
+        provider_ended: bool,
+        now: float,
+    ) -> None:
+        """Merge fresh provider schedule entries, resetting delayed episodes if needed."""
+        self.provider_ended = provider_ended
+        self.last_schedule_sync_at = now
+        for item in schedule:
+            existing = self.episodes.get(item.episode)
+            if existing is None:
+                self.episodes[item.episode] = TrackedEpisode(
+                    episode=item.episode,
+                    title=item.title,
+                    airstamp=item.airstamp,
+                    airdate=item.airdate,
+                    absolute_episode=item.absolute_episode,
+                )
+                if self.status == "completed":
+                    self.status = "active"
+                    self.completed_at = None
+                continue
+            if existing.is_terminal():
+                continue
+            existing.title = item.title or existing.title
+            existing.airdate = item.airdate or existing.airdate
+            if item.absolute_episode is not None:
+                existing.absolute_episode = item.absolute_episode
+            if item.airstamp is not None and item.airstamp > now:
+                existing.state = "upcoming"
+                existing.attempts = 0
+                existing.next_check_at = None
+                existing.first_fallback_seen_at = None
+            existing.airstamp = item.airstamp
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize this tracked season to a JSON-compatible dictionary."""
+        return {
+            "track_id": self.track_id,
+            "title": self.title,
+            "season": self.season,
+            "provider": self.provider,
+            "provider_id": self.provider_id,
+            "save_path": self.save_path,
+            "aliases": list(self.aliases),
+            "is_anime": self.is_anime,
+            "expects_4k": self.expects_4k,
+            "res_override": self.res_override,
+            "dub_only": self.dub_only,
+            "priority": self.priority,
+            "status": self.status,
+            "created_at": self.created_at,
+            "completed_at": self.completed_at,
+            "last_schedule_sync_at": self.last_schedule_sync_at,
+            "provider_ended": self.provider_ended,
+            "episodes": {
+                str(num): self.episodes[num].to_dict() for num in sorted(self.episodes)
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, object]) -> TrackedSeason:
+        """Deserialize a tracked season from a JSON dictionary."""
+        raw_eps = data.get("episodes") or {}
+        episodes: dict[int, TrackedEpisode] = {}
+        if isinstance(raw_eps, Mapping):
+            for key, val in raw_eps.items():
+                if isinstance(val, Mapping):
+                    ep = TrackedEpisode.from_dict(val)
+                    episodes[int(key)] = ep
+        raw_aliases = data.get("aliases") or ()
+        aliases = (
+            tuple(str(a) for a in raw_aliases if str(a).strip())
+            if isinstance(raw_aliases, (list, tuple))
+            else ()
+        )
+        expects_raw = data.get("expects_4k")
+        expects_4k = bool(expects_raw) if isinstance(expects_raw, bool) else None
+        res_raw = data.get("res_override")
+        res_override = str(res_raw) if res_raw in {"2160p", "1080p"} else None
+        return cls(
+            track_id=int(data["track_id"]),
+            title=str(data["title"]),
+            season=int(data["season"]),
+            provider=str(data.get("provider") or "tvmaze"),
+            provider_id=str(data.get("provider_id") or ""),
+            save_path=str(data.get("save_path") or ""),
+            aliases=aliases,
+            is_anime=bool(data.get("is_anime", False)),
+            expects_4k=expects_4k,
+            res_override=res_override,
+            dub_only=bool(data.get("dub_only", False)),
+            priority=str(data.get("priority") or DEFAULT_PRIORITY),
+            status=str(data.get("status") or "active"),
+            created_at=float(data.get("created_at") or 0.0),
+            completed_at=_opt_float(data.get("completed_at")),
+            last_schedule_sync_at=float(data.get("last_schedule_sync_at") or 0.0),
+            provider_ended=bool(data.get("provider_ended", False)),
+            episodes=episodes,
+        )

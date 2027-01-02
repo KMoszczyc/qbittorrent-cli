@@ -7,11 +7,13 @@ import pytest
 from qbit_cli.models import SearchResult, TvInfo, TvScope
 from qbit_cli.tv import (
     assemble_season_episodes,
+    build_episode_search_queries,
     build_search_queries,
     build_tv_catalog,
     extract_query_tv_scope,
     filter_results_by_scope,
     is_pack_healthy_for_profile,
+    match_episode_release,
     parse_range_spec,
     parse_season_arg,
     parse_selection_input,
@@ -420,3 +422,80 @@ def test_parse_selection_input(
     assert action.kind == expected_kind
     assert action.plan_id == expected_plan
     assert action.indices == expected_idx
+
+
+@pytest.mark.parametrize(
+    ("title", "season", "episode", "is_anime", "abs_ep", "expected"),
+    [
+        ("Severance.S02E05.2160p.WEB-DL.HDR.x265", 2, 5, False, None, True),
+        ("Severance.S02E06.2160p.WEB-DL.HDR.x265", 2, 5, False, None, False),
+        ("Severance.S02.COMPLETE.2160p.WEB-DL", 2, 5, False, None, False),
+        ("[SubsPlease] Frieren - 05 (1080p) [12345678].mkv", 1, 5, False, None, False),
+        ("[SubsPlease] Frieren - 05 (1080p) [12345678].mkv", 1, 5, True, None, True),
+        ("[SubsPlease] Frieren - 05v2 (1080p) [12345678].mkv", 1, 5, True, None, True),
+        ("[SubsPlease] Frieren - 05.5 (1080p) [12345678].mkv", 1, 5, True, None, False),
+        ("[Group] Show S2 - 05 (1080p).mkv", 2, 5, True, None, True),
+        ("[Group] Show S3 - 05 (1080p).mkv", 2, 5, True, None, False),
+        ("[SubsPlease] Show - 29 (1080p).mkv", 2, 5, True, 29, True),
+        ("[Group] Show - 05 Batch (1080p)", 1, 5, True, None, False),
+        ("[Group] Show - 05 NCOP (1080p).mkv", 1, 5, True, None, False),
+        ("[Group] Show - 05 OVA (1080p).mkv", 1, 5, True, None, False),
+    ],
+)
+def test_match_episode_release(
+    title: str,
+    season: int,
+    episode: int,
+    is_anime: bool,
+    abs_ep: int | None,
+    expected: bool,
+) -> None:
+    assert (
+        match_episode_release(
+            title, season, episode, is_anime=is_anime, absolute_episode=abs_ep
+        )
+        is expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("titles", "season", "episode", "is_anime", "abs_ep", "expected"),
+    [
+        (["Severance"], 2, 5, False, None, ["Severance S02E05"]),
+        (
+            ["Frieren", "Sousou no Frieren"],
+            1,
+            5,
+            True,
+            None,
+            [
+                "Frieren S01E05",
+                "Frieren 05",
+                "Sousou no Frieren S01E05",
+                "Sousou no Frieren 05",
+            ],
+        ),
+        (
+            ["Show"],
+            2,
+            5,
+            True,
+            29,
+            ["Show S02E05", "Show 05", "Show 29"],
+        ),
+    ],
+)
+def test_build_episode_search_queries(
+    titles: list[str],
+    season: int,
+    episode: int,
+    is_anime: bool,
+    abs_ep: int | None,
+    expected: list[str],
+) -> None:
+    assert (
+        build_episode_search_queries(
+            titles, season, episode, is_anime=is_anime, absolute_episode=abs_ep
+        )
+        == expected
+    )

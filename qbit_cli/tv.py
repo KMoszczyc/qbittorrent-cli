@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from collections.abc import Sequence
 
 from qbit_cli.models import (
     PlanSlot,
@@ -913,3 +914,114 @@ def parse_selection_input(raw: str, max_id: int, plan_ids: set[str]) -> Selectio
     if not ordered:
         return SelectionAction(kind="invalid")
     return SelectionAction(kind="indices", indices=tuple(ordered))
+
+
+_ANIME_EXCLUDE_RE = re.compile(
+    r"(?:^|[\s._\-\[(])(?:batch|complete|ost|soundtrack|ncop\d*|nced\d*|"
+    r"op\d+|ed\d+|pv\d*|cm\d*|ova|special|sp\d+)(?:$|[\s._\-\])])",
+    re.IGNORECASE,
+)
+_ANIME_RECAP_RE = re.compile(
+    r"(?:\s[-–]\s|\bep(?:isode)?[ ._-]?)\d{1,4}\.\d+", re.IGNORECASE
+)
+_ANIME_SEASON_DASH_RE = re.compile(
+    r"(?:(?:\bS|\bSeason[ ._-]*)0?(\d{1,2})\s*[-–]\s*0*(\d{1,4})(?:v\d)?\b)",
+    re.IGNORECASE,
+)
+_ANIME_SEASON_MARKER_RE = re.compile(
+    r"(?:\bSeason[ ._-]*0?(\d{1,2})\b|\b0?(\d{1,2})(?:st|nd|rd|th)[ ._-]*Season\b|\bS0?(\d{1,2})\b)",
+    re.IGNORECASE,
+)
+_ANIME_EP_DASH_RE = re.compile(
+    r"(?:\s[-–]\s|\bEp(?:isode)?[ ._-]?)0*(\d{1,4})(?:v\d)?"
+    r"(?=\s*(?:[\[(]|1080p|2160p|720p|480p|\.(?:mkv|mp4|avi)|\bEND\b|$))",
+    re.IGNORECASE,
+)
+
+
+def match_episode_release(
+    title: str,
+    target_season: int,
+    target_episode: int,
+    *,
+    is_anime: bool = False,
+    absolute_episode: int | None = None,
+) -> bool:
+    """Return True if a release title matches the requested single TV or anime episode."""
+    info = parse_tv_info(title)
+    if info.kind == "episode":
+        return target_season in info.seasons and target_episode in info.episodes
+    if not is_anime:
+        return False
+
+    if _ANIME_EXCLUDE_RE.search(title) or _ANIME_RECAP_RE.search(title):
+        return False
+
+    season_dash = _ANIME_SEASON_DASH_RE.search(title)
+    if season_dash:
+        found_s, found_ep = int(season_dash.group(1)), int(season_dash.group(2))
+        if found_s == target_season and found_ep == target_episode:
+            return True
+        if found_s != target_season:
+            return False
+
+    if info.kind in {"complete", "season"}:
+        return False
+
+    season_markers = {
+        int(m.group(1) or m.group(2) or m.group(3))
+        for m in _ANIME_SEASON_MARKER_RE.finditer(title)
+    }
+
+    ep_match = _ANIME_EP_DASH_RE.search(title)
+    if not ep_match:
+        return False
+    found_ep = int(ep_match.group(1))
+    if absolute_episode is not None and found_ep == absolute_episode:
+        return True
+    if season_markers and target_season not in season_markers:
+        return False
+    if found_ep == target_episode:
+        if not season_markers or target_season in season_markers:
+            return True
+    return False
+
+
+def build_episode_search_queries(
+    titles: Sequence[str],
+    season: int,
+    episode: int,
+    *,
+    is_anime: bool = False,
+    absolute_episode: int | None = None,
+) -> list[str]:
+    """Expand show title(s) into tracker search queries for a single episode."""
+    unique_titles: list[str] = []
+    seen_titles: set[str] = set()
+    for raw in titles:
+        cleaned = raw.strip()
+        key = cleaned.lower()
+        if cleaned and key not in seen_titles:
+            seen_titles.add(key)
+            unique_titles.append(cleaned)
+
+    queries: list[str] = []
+    seen_q: set[str] = set()
+
+    def _add(q: str) -> None:
+        key = q.lower()
+        if key not in seen_q:
+            seen_q.add(key)
+            queries.append(q)
+
+    if not is_anime:
+        for title in unique_titles[:4]:
+            _add(f"{title} S{season:02d}E{episode:02d}")
+        return queries
+
+    for title in unique_titles[:2]:
+        _add(f"{title} S{season:02d}E{episode:02d}")
+        _add(f"{title} {episode:02d}")
+        if absolute_episode is not None and absolute_episode != episode:
+            _add(f"{title} {absolute_episode:02d}")
+    return queries[:4]

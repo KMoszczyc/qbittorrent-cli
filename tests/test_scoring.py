@@ -7,6 +7,7 @@ import pytest
 from qbit_cli.models import SearchResult
 from qbit_cli.scoring import (
     detect_media_kind,
+    is_acceptable_episode_candidate,
     parse_release_traits,
     rank_recommendations,
     resolve_priority,
@@ -708,3 +709,109 @@ def test_remastered_acts_as_tie_breaker() -> None:
     assert score_search_result(remastered) - score_search_result(
         plain
     ) == pytest.approx(6.0)
+
+
+@pytest.mark.parametrize(
+    ("title", "expected_dual", "expected_dub", "expected_tag_part"),
+    [
+        (
+            "[Judas] Frieren - 05 [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs].mkv",
+            True,
+            False,
+            "DUAL",
+        ),
+        (
+            "[Ember] Frieren - 05 [1080p][Multi Audio][EAC3].mkv",
+            True,
+            False,
+            "DUAL",
+        ),
+        (
+            "[Group] Frieren - 05 [1080p][ENG DUB][AAC].mkv",
+            False,
+            True,
+            "DUB",
+        ),
+        (
+            "[SubsPlease] Frieren - 05 (1080p) [ABCDEF12].mkv",
+            False,
+            False,
+            "",
+        ),
+    ],
+)
+def test_parse_release_traits_anime_audio_flags(
+    title: str, expected_dual: bool, expected_dub: bool, expected_tag_part: str
+) -> None:
+    traits = parse_release_traits(title)
+    assert traits.is_dual_audio is expected_dual
+    assert traits.is_english_dub is expected_dub
+    tags = traits.format_tags()
+    if expected_tag_part:
+        assert expected_tag_part in tags
+    else:
+        assert "DUAL" not in tags
+        assert "DUB" not in tags
+
+
+def test_score_search_result_anime_size_and_audio_preference() -> None:
+    dual = SearchResult(
+        "[Judas] Frieren - 05 [1080p][x265][10bit][Dual-Audio][AAC].mkv",
+        int(1.1 * GIB),
+        30,
+        2,
+        "magnet:?xt=urn:btih:1",
+        "",
+    )
+    dub = SearchResult(
+        "[Group] Frieren - 05 [1080p][x265][10bit][ENG DUB][AAC].mkv",
+        int(1.1 * GIB),
+        30,
+        2,
+        "magnet:?xt=urn:btih:2",
+        "",
+    )
+    sub = SearchResult(
+        "[SubsPlease] Frieren - 05 (1080p) [x265][10bit][AAC].mkv",
+        int(1.1 * GIB),
+        30,
+        2,
+        "magnet:?xt=urn:btih:3",
+        "",
+    )
+    s_dual = score_search_result(dual, query="Frieren", is_anime=True)
+    s_dub = score_search_result(dub, query="Frieren", is_anime=True)
+    s_sub = score_search_result(sub, query="Frieren", is_anime=True)
+    assert s_dual > s_dub > s_sub
+    assert s_sub > 60.0
+
+
+@pytest.mark.parametrize(
+    ("title", "size_gib", "seeds", "is_anime", "expected"),
+    [
+        ("Show.S02E01.2160p.WEB-DL.HDR.x265.EAC3", 3.5, 20, False, True),
+        ("Show.S02E01.1080p.WEB-DL.x264.EAC3", 1.8, 20, False, True),
+        ("Show.S02E01.720p.WEB-DL.x264.AAC", 0.9, 50, False, False),
+        ("Show.S02E01.480p.WEB-DL.x264.AAC", 0.4, 50, False, False),
+        ("Show.S02E01.1080p.CAM.x264.AAC", 1.5, 50, False, False),
+        ("Show.S02E01.1080p.WEB-DL.DTS", 2.0, 20, False, False),
+        ("Show.S02E01.1080p.WEB-DL.x265.EAC3", 0.25, 20, False, False),
+        ("Show.S02E01.2160p.WEB-DL.HDR.x265.EAC3", 0.7, 20, False, False),
+        ("Show.S02E01.1080p.WEB-DL.x265.EAC3", 2.0, 0, False, False),
+        ("[SubsPlease] Frieren - 05 (1080p).mkv", 1.2, 50, True, True),
+        ("[SubsPlease] Frieren - 05 (720p).mkv", 0.6, 50, True, False),
+        ("[SubsPlease] Frieren - 05 (1080p).mkv", 0.1, 50, True, False),
+    ],
+)
+def test_is_acceptable_episode_candidate(
+    title: str, size_gib: float, seeds: int, is_anime: bool, expected: bool
+) -> None:
+    item = SearchResult(
+        title,
+        int(size_gib * GIB),
+        seeds,
+        1,
+        "magnet:?xt=urn:btih:abc",
+        "",
+    )
+    assert is_acceptable_episode_candidate(item, is_anime=is_anime) is expected

@@ -51,6 +51,21 @@ def default_qbit_log_path() -> str:
     return os.path.join(default_config_dir(), "qbit.log")
 
 
+def default_tracked_path() -> str:
+    """Return the default path to tracked.json for qtv."""
+    return os.path.join(default_config_dir(), "tracked.json")
+
+
+def default_qtv_log_path() -> str:
+    """Return the default path to qtv.log."""
+    return os.path.join(default_config_dir(), "qtv.log")
+
+
+def default_qtv_lock_path() -> str:
+    """Return the default path to qtv.lock."""
+    return os.path.join(default_config_dir(), "qtv.lock")
+
+
 def parse_languages(raw: str | Iterable[str] | None) -> tuple[str, ...]:
     """Normalize language codes into a deduplicated lowercase tuple."""
     if raw is None:

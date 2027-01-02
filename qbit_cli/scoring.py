@@ -61,6 +61,8 @@ _AUD_FLAC_RE = _tok(rf"flac{_CH}")
 _AUD_PCM_RE = _tok(rf"(?:lpcm|pcm){_CH}")
 _AUD_AAC_RE = _tok(rf"aac{_CH}")
 _AUD_ATMOS_RE = _tok(r"(?:dolby[ ._-]?)?atmos")
+_DUAL_AUDIO_RE = _tok(r"(?:dual|multi)[ ._-]?audio|dual")
+_ENG_DUB_RE = _tok(r"(?:english|eng)[ ._-]?dub(?:bed)?|dubbed|dub")
 
 _VIDEO_EXT_RE = re.compile(r"\.(?:mkv|mp4|avi|mov|wmv|ts|m2ts)$", re.IGNORECASE)
 _BAD_EXT_RE = re.compile(r"\.(?:exe|bat|msi|scr)$", re.IGNORECASE)
@@ -100,6 +102,13 @@ _SIZE_CURVES: dict[tuple[str, str, bool, bool], tuple[float, float, float, float
     ("small", "movie", False, True): (1.8, 3.5, 10.0, 15.0),
     ("small", "episode", False, False): (0.15, 0.3, 1.5, 2.5),
     ("small", "season", False, False): (1.5, 3.0, 12.0, 20.0),
+}
+
+_ANIME_EPISODE_CURVES: dict[str, tuple[float, float, float, float]] = {
+    "quality": (0.25, 0.40, 2.0, 3.5),
+    "fast": (0.20, 0.35, 1.8, 3.0),
+    "small": (0.15, 0.25, 1.2, 2.0),
+    "remux": (1.5, 3.0, 10.0, 16.0),
 }
 
 
@@ -229,6 +238,8 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
     else:
         edition = ""
     remastered = bool(_REMASTERED_RE.search(stripped))
+    is_dual_audio = bool(_DUAL_AUDIO_RE.search(stripped))
+    is_english_dub = bool(_ENG_DUB_RE.search(stripped))
     media_kind = detect_media_kind(title, query=query)
 
     return ReleaseTraits(
@@ -244,6 +255,8 @@ def parse_release_traits(title: str, query: str = "") -> ReleaseTraits:
         remastered=remastered,
         media_kind=media_kind,
         is_junk=is_junk,
+        is_dual_audio=is_dual_audio,
+        is_english_dub=is_english_dub,
     )
 
 
@@ -255,16 +268,20 @@ def score_size_gib(
     *,
     priority: str | None = None,
     resolution: str = "",
+    is_anime: bool = False,
 ) -> float:
     """Score a torrent size in GiB against the curve for profile, media_kind, resolution, and edition."""
     if size_gib <= 0:
         return 0.0
     mode = resolve_priority(priority, remux)
-    is_4k = mode == "quality" and resolution == "2160p"
-    is_ext = extended and media_kind == "movie"
-    curve = _SIZE_CURVES.get((mode, media_kind, is_4k, is_ext))
-    if curve is None:
-        curve = _SIZE_CURVES[(mode, media_kind, is_4k, False)]
+    if is_anime and media_kind == "episode":
+        curve = _ANIME_EPISODE_CURVES.get(mode, _ANIME_EPISODE_CURVES["quality"])
+    else:
+        is_4k = mode == "quality" and resolution == "2160p"
+        is_ext = extended and media_kind == "movie"
+        curve = _SIZE_CURVES.get((mode, media_kind, is_4k, is_ext))
+        if curve is None:
+            curve = _SIZE_CURVES[(mode, media_kind, is_4k, False)]
     low, min_ideal, max_ideal, high = curve
 
     if min_ideal <= size_gib <= max_ideal:
@@ -287,6 +304,7 @@ def score_search_result(
     remux: bool = False,
     *,
     priority: str | None = None,
+    is_anime: bool = False,
 ) -> float:
     """Compute a composite quality score tailored for LG C5 OLED + WiiM Amp Pro."""
     if result.seeders <= 0 or not result.download_url:
@@ -294,21 +312,27 @@ def score_search_result(
 
     mode = resolve_priority(priority, remux)
     traits = parse_release_traits(result.file_name, query=query)
+    media_kind = (
+        "episode" if is_anime and traits.media_kind == "movie" else traits.media_kind
+    )
     size_gib = max(0.0, float(result.file_size or 0) / _GIB)
     score = -500.0 if traits.is_junk else 0.0
     score += score_size_gib(
         size_gib,
-        traits.media_kind,
+        media_kind,
         extended=bool(traits.edition),
         priority=mode,
         resolution=traits.resolution,
+        is_anime=is_anime,
     )
     if traits.edition:
         score += 12.0
     if traits.remastered:
         score += 6.0
 
-    if mode == "fast":
+    if is_anime:
+        res_weights = {"2160p": 28.0, "1080p": 28.0, "720p": -10.0, "480p": -30.0}
+    elif mode == "fast":
         res_weights = {"2160p": 22.0, "1080p": 22.0, "720p": -6.0, "480p": -25.0}
     elif mode == "small":
         res_weights = {"1080p": 24.0, "2160p": 16.0, "720p": 2.0, "480p": -25.0}
@@ -319,20 +343,20 @@ def score_search_result(
     if traits.resolution == "2160p":
         if size_gib > 0:
             if (
-                (traits.media_kind == "movie" and size_gib < 6.0)
-                or (traits.media_kind == "episode" and size_gib < 1.0)
-                or (traits.media_kind == "season" and size_gib < 10.0)
+                (media_kind == "movie" and size_gib < 6.0)
+                or (media_kind == "episode" and size_gib < 1.0)
+                or (media_kind == "season" and size_gib < 10.0)
             ):
                 score -= 35.0
             elif mode in {"quality", "remux"}:
                 movie_thresh = 15.0 if traits.edition else 12.0
                 if (
-                    (traits.media_kind == "movie" and size_gib < movie_thresh)
-                    or (traits.media_kind == "episode" and size_gib < 1.8)
-                    or (traits.media_kind == "season" and size_gib < 15.0)
+                    (media_kind == "movie" and size_gib < movie_thresh)
+                    or (media_kind == "episode" and size_gib < 1.8)
+                    or (media_kind == "season" and size_gib < 15.0)
                 ):
                     score -= 14.0
-            elif traits.media_kind == "movie" and size_gib < 8.0:
+            elif media_kind == "movie" and size_gib < 8.0:
                 score -= 14.0
         if not traits.hdr:
             score -= 10.0
@@ -414,6 +438,12 @@ def score_search_result(
         elif traits.audio_codec == "TrueHD":
             score += 2.0
 
+    if is_anime:
+        if traits.is_dual_audio:
+            score += 18.0
+        elif traits.is_english_dub:
+            score += 12.0
+
     if mode == "fast":
         score += min(45.0, math.log10(result.seeders + 1) * 15.0)
         if result.seeders < 10:
@@ -441,6 +471,37 @@ def score_search_result(
     return score
 
 
+def is_acceptable_episode_candidate(
+    result: SearchResult,
+    query: str = "",
+    *,
+    is_anime: bool = False,
+    priority: str | None = None,
+) -> bool:
+    """Enforce the >=1080p, non-junk, non-DTS-only, non-starved episode floor."""
+    if result.seeders <= 0 or not result.download_url:
+        return False
+    traits = parse_release_traits(result.file_name, query=query)
+    if traits.is_junk or traits.dts_only:
+        return False
+    if traits.resolution not in {"2160p", "1080p"}:
+        return False
+    if result.file_size and result.file_size > 0:
+        size_gib = float(result.file_size) / _GIB
+        if is_anime:
+            if size_gib < 0.20:
+                return False
+        elif traits.resolution == "2160p":
+            if size_gib < 1.0:
+                return False
+        else:
+            mode = resolve_priority(priority)
+            min_1080p = 0.25 if mode == "small" else 0.45
+            if size_gib < min_1080p:
+                return False
+    return True
+
+
 def rank_recommendations(
     results: list[SearchResult],
     query: str = "",
@@ -448,6 +509,7 @@ def rank_recommendations(
     *,
     priority: str | None = None,
     top_n: int = TOP_RECOMMENDATIONS,
+    is_anime: bool = False,
 ) -> tuple[dict[SearchResult, int], list[SearchResult]]:
     """Return top-N recommendation badges and eligible candidates ordered best-first."""
     mode = resolve_priority(priority, remux)
@@ -461,7 +523,7 @@ def rank_recommendations(
     ordered = sorted(
         eligible,
         key=lambda item: (
-            score_search_result(item, query=query, priority=mode),
+            score_search_result(item, query=query, priority=mode, is_anime=is_anime),
             item.seeders,
         ),
         reverse=True,

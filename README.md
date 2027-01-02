@@ -16,21 +16,22 @@ DESTINATIONS = {
 
 ## Setup
 
-Recommended (marks scripts executable, symlinks `~/.local/bin/{qbit,qsubs}`, checks `ffprobe`, and optionally runs `qsubs --setup` and `--install-hook`):
+Recommended (marks scripts executable, symlinks `~/.local/bin/{qbit,qsubs,qtv}`, checks `ffprobe`, and optionally runs `qsubs --setup`, `qsubs --install-hook`, and `qtv --install-cron`):
 
 ```bash
 bash setup.sh
 ```
 
-Pass `--no-prompts` to skip the interactive `qsubs` prompts. If `~/.local/bin` is already on your `$PATH` (default on Debian/Ubuntu), `qbit` and `qsubs` work immediately with no shell reload.
+Pass `--no-prompts` to skip the interactive prompts. If `~/.local/bin` is already on your `$PATH` (default on Debian/Ubuntu), `qbit`, `qsubs`, and `qtv` work immediately with no shell reload.
 
 Manual alternative:
 
 ```bash
-chmod +x qbit.sh qsubs.sh
+chmod +x qbit.sh qsubs.sh qtv.sh
 mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/qbit.sh" ~/.local/bin/qbit
 ln -sfn "$(pwd)/qsubs.sh" ~/.local/bin/qsubs
+ln -sfn "$(pwd)/qtv.sh" ~/.local/bin/qtv
 ```
 
 ## Arguments
@@ -191,4 +192,34 @@ qsubs dune -i
 
 # Force re-download or restrict languages
 qsubs dune -l pl -f
+```
+
+## Auto-Tracking TV Seasons (`qtv`)
+
+`qtv.sh` is a stateless, zero-API-key auto-tracker for a single TV or anime season, designed for mobile terminals and a quiet 15-minute `cron` job (no background daemon).
+
+* **Schedule sources**: **TVmaze** (Western/Polish/streaming) + **AniList GraphQL** (`airingSchedule` exact timestamps for anime) + daily unscheduled polling fallback, re-synced every 24h to catch delayed/shifted episodes.
+* **Smart quality waiting (wait-once, download-once, floor `>=1080p`)**:
+  * **Live-action**: Auto-calibrates 4K availability from prior episodes (for brand-new `S01`, adapts after `E01–E02`). Waits up to **18h** after the first clean `1080p` appears before stepping down to `1080p`.
+  * **Anime**: Matches `S01E05`, `[Group] Show - 05`, and absolute numbering with a 24-min 1080p size curve (`0.4–2.0 GiB`). Prefers `Dual-Audio > English Dub > Jap+Sub`, waiting up to **6h** for same-day Dual-Audio/Dub (or indefinitely with `--dub`).
+* **Plex-friendly paths**: Downloads are saved into `<Series>/<Show Name>/Season XX` so filenames stay intact for seeding and `qsubs --hook` while Plex always matches the season.
+* **Backoff & idle speed**: State lives in `~/.config/qbit-cli/tracked.json`. Idle cron ticks exit in `<20ms` with zero network calls. Active episodes back off `15m → 30m → 1h → 3h → 6h → 12h`.
+* **Completion**: Backfills missing aired episodes (preferring a healthy season pack when the entire season already aired), marks `[Done]` after the season ends (or 21 days quiet after finale), and shows `[Done]` entries for 7 days before archiving them to `qtv --all`.
+
+```bash
+# Show active tracked seasons (plus [Done] from the last 7 days)
+qtv
+qtv --all
+
+# Track a single season (auto-picks airing/latest if omitted) and catch up immediately
+qtv severance s2
+qtv frieren --dub
+qtv dune prophecy -S 1 --res 2160p
+qtv slow horses -i
+
+# Manual sync, untrack, and cron management
+qtv sync
+qtv rm 1
+qtv --install-cron
+qtv --uninstall-cron
 ```
